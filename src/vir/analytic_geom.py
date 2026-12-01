@@ -378,6 +378,8 @@ def da_pyramid(apex, b1, b2, b3, b4):
     return ang(a12, a34), ang(a23, a41)
 
 
+da_pyrmaid = da_pyramid   # old (misspelled) name
+
 def sa_cone(angle):
     """
     Solid angle of a right circular cone.
