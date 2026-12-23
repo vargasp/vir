@@ -1,4 +1,9 @@
 # -*- coding: utf-8 -*-
+#
+# ARCHIVED in the 2026 reset: kept for reference, not maintained or tested,
+# and not imported by vir.
+# numba projector sketch, superseded by vir.proj.
+#
 """
 Created on Wed Dec 17 09:55:53 2025
 

@@ -4,13 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vir"
-version = "0.1.0"
-description = "Shared common library vir"
+version = "0.2.0"
+description = "Tomographic imaging and analysis: vir, vt, vos and xcompy"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "matplotlib>=3.9",
+    "pillow",
+]
 
 [project.optional-dependencies]
+numba = [
+    "numba>=0.60",
+]
 dev = [
     "pytest",
     "ipython",
@@ -21,6 +29,11 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"*" = ["MIGRATION.md"]
+xcompy = ["LICENSE", "data/*", "data/spectra/*.csv"]
+"vir.deprecated" = ["*.c", "*.h"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,96 @@
+# vt migration notes
+
+Every change made to vt in the 2026 reset. vt is now three flat modules,
+`vt.plot`, `vt.files` and `vt.ticks`; every public name is also available
+as `vt.<name>`. Read the **behaviour changes** first: they alter results
+without raising an error.
+
+No compatibility aliases are kept: an old name raises `AttributeError`.
+
+- [Settings changed on import (removed)](#settings-changed-on-import-removed)
+- [Plots (`vt.plot`)](#plots-vtplot)
+- [Files (`vt.files`)](#files-vtfiles)
+- [Ticks and numbers (`vt.ticks`)](#ticks-and-numbers-vtticks)
+
+## Settings changed on import (removed)
+
+`import vt` used to set `figure.dpi = 600`, the font to Times New Roman, and
+`PIL.Image.MAX_IMAGE_PIXELS = None` for every program that imported it.
+Now nothing changes on import:
+
+- call `vt.set_style()` for 600 dpi and serif fonts (Times New Roman,
+  falling back to DejaVu Serif where it is not installed);
+- `vt.read_tiff` and `vt.read_tiff_rows` lift Pillow's size limit for their
+  own read only (`max_pixels=None`, the default).
+
+## Plots (`vt.plot`)
+
+Every plot function now returns `(fig, ax)`; `outfile` is now `path` (str
+or `Path`; ".png" is added when it has no suffix).
+
+| Old | New | Arguments |
+| --- | --- | --- |
+| `CreatePlot(ys, xs, err, title, xtitle, ytitle, xlims, ylims, xticks, yticks, scale, grid, grid_minor, color, marker, linestyle, labels, outfile)` | `plot_lines(...)` | `xlims` -> `xlim`, `ylims` -> `ylim`, `outfile` -> `path` |
+| `CreateBoxPlot(samples, title, xtitle, ytitle, labels, outfile, remove_zeros, showfliers)` | `plot_box(samples, labels, remove_zeros, showfliers, title, xtitle, ytitle, path)` | order changed: pass by keyword |
+| `CreateImage(image, window, ..., coords, outfile, text_strings, aspect, cmap)` | `plot_image(img, vmin, vmax, ..., extent, ..., text, path)` | `window=(lo, hi)` -> `vmin=lo, vmax=hi`; `coords` -> `extent`; `text_strings` -> `text` |
+| `imshow(image, vmin, vmax, ..., cmap, ticks, xlim, ylim, extent, outfile)` | `plot_image(img, vmin, vmax, ..., cmap, extent, ticks, path)` | `xlim`, `ylim` (tick relabelling) -> `extent=(x0, x1, y0, y1)` |
+| `imshow2(image, ...)` | `plot_image(img, ..., pixel_grid=True)` | |
+| `CreateMotif(images, ncol, nrow, window, titles, ...)` | `plot_image_grid(imgs, n_col, n_row, vmin, vmax, titles=..., ...)` | `window` -> `vmin`, `vmax` |
+| `hist_show(arr, window, bins, title, xtitle, ytitle, ctitle, xlabels, ylabels, outfile)` | `plot_binned_image(arr, bins, vmin, vmax, ...)` | `window` -> `vmin`, `vmax` |
+| `scale_bar(ax, image, pixels, sb_label)` | `add_scale_bar(ax, img, n_pix, label)` | |
+| `LabelPlot(ax, title, xtitle, ytitle)` | `label_axes(ax, title, xtitle, ytitle)` | |
+| `RemoveTicks(ax)` | `remove_ticks(ax)` | |
+| `FormatColorBar(ax, im, vmin, vmax, ctitle)` | `add_colorbar(ax, im, title, ticks=[vmin, vmax])` | |
+| `DisplayPlot(fig, outfile)` | `show_or_save(fig, path, dpi=1000)` | |
+| `FormatData`, `FormatLabels`, `FormatLines`, `FormatGrid`, `FormatAxes`, `FormatPlotTicks`, `FormatTicks`, `array2list` | removed | internal helpers, folded into the plot functions |
+| (none) | `set_style(dpi, fonts)` | new |
+
+### Behaviour changes
+
+- **`imshow` ignored its `cmap` argument** and always used "inferno";
+  `plot_image` uses the colour map given (default "gray").
+- **`hist_show` ignored its window** for the image itself;
+  `plot_binned_image` applies `vmin` and `vmax`.
+- **`scale_bar` drew on the current axes** rather than the axes passed;
+  `add_scale_bar` draws on `ax`.
+- **`CreateMotif` failed without titles** (`titles=""`); titles are optional.
+- **`imshow(xlim=, ylim=)` relabelled the ticks** with an off-by-one on the
+  y axis; use `extent`, which places the ticks exactly.
+
+## Files (`vt.files`)
+
+| Old | New | Arguments |
+| --- | --- | --- |
+| `ReadTiffImage(infile)` | `read_tiff(path)` | new `axis`, `max_pixels` |
+| `ReadTiffImageStack(infile, z)` | `read_tiff(path, frame=z)` | |
+| `CreateTiffImage(image, outfile)` | `write_tiff(img, path, axis=-1)` | returns the paths written |
+| `save_png(img, outfile, vmax, vmin)` | `write_png(img, path, vmin, vmax)` | order of `vmin`, `vmax` swapped: pass by keyword |
+| `animated_gif(images, outfile, fps)` | `write_gif(imgs, path, fps, vmin, vmax)` | |
+| `vir.sinogram.read_tiff_rows(infiles, rows, cols)` | `read_tiff_rows(paths, rows, cols)` | `infiles` -> `paths` |
+| `vir.sinogram.read_file(fname, dirs)` | `read_tiff(Path(dirs)/fname)` | |
+| `vir.sinogram.reads_gains(proj_dirs, gf_pre, gf_post)` | removed (project-specific file names) | `read_tiff` each file |
+
+### Behaviour changes
+
+- **Multi-page TIFF stacks** keep the file's dtype; `ReadTiffImage` returned
+  float64. The stack is still on the last axis; `axis=0` puts frames first.
+- **`animated_gif` wrote the wrong frame time** (`duration=n_frames/fps`
+  instead of 1000/fps milliseconds) and saved float frames; `write_gif`
+  writes 8-bit frames at the requested rate and prints nothing.
+- **`read_tiff_rows` printed a progress counter**; it no longer prints.
+- **`read_file` built paths with a leading separator**, which fails on
+  Windows drives; `read_tiff` takes any `str` or `Path`.
+
+## Ticks and numbers (`vt.ticks`)
+
+| Old | New | Arguments |
+| --- | --- | --- |
+| `round_sig(x, sig)` | `round_sig(x, n_sig)` | `sig` -> `n_sig` |
+| `float2readablestr(x, sig)` | `float_to_str(x, n_sig)` | `sig` -> `n_sig` |
+| `vir.images.multiple_formatter(denominator, number, latex)` | `multiple_formatter(denominator, number, latex)` | unchanged |
+| `vir.images.Multiple` | `MultipleTicks` | unchanged |
+
+### Behaviour changes
+
+- **`multiple_formatter` crashed on NumPy 1.24 and later** (`np.int`); it
+  works again, with the same labels.

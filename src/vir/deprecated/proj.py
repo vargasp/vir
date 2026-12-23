@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+#
+# ARCHIVED in the 2026 reset: kept for reference, not maintained or tested,
+# and not imported by vir.
+# Pure-Python projector, superseded by vir.proj.
+#
 """
 Created on Fri Oct 30 09:44:45 2020
 

@@ -1,4 +1,10 @@
 # -*- coding: utf-8 -*-
+#
+# ARCHIVED in the 2026 reset: kept for reference, not maintained or tested,
+# and not imported by vir.
+# ctypes projector, superseded by vir.proj. Needs projection.so
+# (or projection.dll) built from projection_c.c in this folder.
+#
 """
 Created on Tue Dec 16 17:54:27 2025
 
@@ -6,18 +12,19 @@ Created on Tue Dec 16 17:54:27 2025
 """
 
 import ctypes
+from pathlib import Path
 
 import numpy as np
-import vir.mpct as mpct
+import vir.deprecated.mpct as mpct
 
 
 try:
-    proj_so = ctypes.CDLL(__file__.rsplit("/",1)[0] + "/projection.so")
+    proj_so = ctypes.CDLL(str(Path(__file__).with_name("projection.so")))
     #print("Linux/Mac C code compiled and loaded")
  
 except:
     try:
-        proj_so = ctypes.CDLL(__file__.rsplit("\\",1)[0] + "\\projection.dll")
+        proj_so = ctypes.CDLL(str(Path(__file__).with_name("projection.dll")))
         #print("PC C code compiled and loaded")
     except:
         print("Warning. Projection shared object libray not present.")

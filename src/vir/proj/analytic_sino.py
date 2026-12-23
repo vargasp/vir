@@ -1,647 +1,868 @@
-# -*- coding: utf-8 -*-
 """
-Analytic phantoms and sinograms for validating the vir.sys_mat projectors.
+Exact sinograms of simple shapes, for checking the projectors and making
+test data: circles and ellipses (2-D), spheres and convex polyhedra (3-D),
+as line integrals, bin-averaged line integrals or frustum volumes. The
+matching voxelised shapes are in vir.phantoms.
 
-Geometry matches vir.sys_mat.pf:
-    circular: source at DSO*(cos, sin, 0), detector centre at
-              -(DSD-DSO)*(cos, sin, 0), u_hat = (-sin, cos, 0), v_hat = z.
-    parallel: rays along (cos, sin), detector u axis (-sin, cos).
-    square:   4 sides, side k is side 0 rotated by k*90 deg; source
-              translated along the side (p) and z; detector rigidly attached
-              to its source.  Layout [nsrc_p, nsrc_z, nv, nu, 4] (dd layout).
+Variables
+---------
+Stems and affixes follow the package variable library (ang_arr, u_arr,
+v_arr, du, dv, DSO, DSD, rho, pt, u_hat, v_hat, P, S). Symbols used only
+here:
 
-Shape tuples:  circle (x0, y0, r[, val]),  sphere (x0, y0, z0, r[, val])
-All lengths in world units.
+    C                 (3,)        circle [x0, y0, r] in the image plane
+    E                 (5,)        ellipse [x0, y0, a, b, theta]: semi-axis
+                                  a along angle theta [rad], b across it
+    S                 (4,)        sphere [x0, y0, z0, r]
+    P                 (n_pl, 4)   convex polyhedron as planes [n, d] with
+                                  the inside n.x <= d (analytic_geom form)
+    pt_src, pt_trg    (..., 3)    two points on each ray [length]; rays
+                                  are treated as infinite lines
+    det_c             (3,)        detector centre [length]
+    n_sub             int         Gauss-Legendre nodes per bin and axis
+                                  (1 = value at the bin centre)
+    n_quad            int         Gauss-Legendre nodes per axis
+    dirs, weights     (n_q, 3), (n_q,)  quadrature directions and weights
+                                  on the unit sphere (e.g. Lebedev)
 
-Quantities
-    *line integral*    value * chord length.  Point-sampled at bin centres
-                       by default; pass n_sub > 1 for Gauss-Legendre bin
-                       averages (what pd and dd compute; rd samples centres).
-    *volume*           volume of the object inside each pixel's frustum.  A
-                       different physical quantity (sum over pixels = object
-                       volume); not directly comparable to the projectors
-                       except in the parallel limit (volume = mean line
-                       integral * du * dv).
+Conventions
+-----------
+Geometry is that of vir.proj.pf: source at DSO*(cos, sin, 0), detector
+centre at -(DSD - DSO)*(cos, sin, 0), u_hat = (-sin, cos, 0), v_hat = z;
+parallel rays along (cos, sin, 0) through u*u_hat + v*v_hat. The square
+geometry is that of vir.proj.rd, sinogram (4, nsrc_p, nsrc_z, nu, nv).
 
-@author: varga
+Line integral: rho times chord length, sampled at the bin centre, or
+averaged over the bin with n_sub > 1 (what pd and dd compute; rd samples
+centres). Frustum volume: the volume of the object inside each pixel's
+frustum, a different quantity (it sums to the object volume over the
+detector) that matches the projectors only in the parallel limit
+(volume = mean line integral*du*dv).
 """
+
+from itertools import combinations
 
 import numpy as np
-from itertools import combinations
 from scipy.spatial import ConvexHull, QhullError
+
+from vir.analytic_geom import plane_from_points
 
 EPS = 1e-9
 
 
-def _shape_val(s, n_geom):
-    """Split (geom..., [val]) into geometry tuple and value (default 1)."""
-    return tuple(s[:n_geom]), (s[n_geom] if len(s) > n_geom else 1.0)
-
-
+# ----------------------------------------------------------------------------
+# Helpers
+# ----------------------------------------------------------------------------
 def _gauss(n):
-    """Gauss-Legendre nodes on [-1/2, 1/2] and weights summing to 1."""
+    """Return Gauss-Legendre nodes on [-1/2, 1/2] and weights summing to 1."""
     g, w = np.polynomial.legendre.leggauss(n)
     return 0.5*g, 0.5*w
 
 
 def _sub_bins(arr, d, n_sub):
-    """Bin centres -> (n, n_sub) Gauss nodes across each bin, and weights."""
-    arr = np.asarray(arr, dtype=float)
+    """Return (n, n_sub) Gauss nodes across each bin centred at arr, and
+    their weights; d defaults to the spacing of arr."""
+    arr = np.asarray(arr, dtype=float).ravel()
     if n_sub <= 1 or (d is None and arr.size < 2):
-        # No sub-sampling (or a single row whose width is unknown)
-        return arr[:, None], np.ones(1)
+        return arr[:, np.newaxis], np.ones(1)
     if d is None:
         d = arr[1] - arr[0]
     g, w = _gauss(n_sub)
-    return arr[:, None] + d*g[None, :], w
+    return arr[:, np.newaxis] + d*g, w
 
 
-#########################################
-# Numerical phantoms - exact voxelization
-#########################################
+def _circular_ends(ang_arr, u_sub, v_sub, DSO, DSD):
+    """Return source and detector points (na, nu, nv, ku, kv, 3)."""
+    c = np.cos(ang_arr)[:, None, None, None, None]
+    s = np.sin(ang_arr)[:, None, None, None, None]
+    u = u_sub[None, :, None, :, None]
+    v = v_sub[None, None, :, None, :]
+    pt_src = np.stack(np.broadcast_arrays(DSO*c, DSO*s, 0*c), -1)
+    pt_trg = np.stack(np.broadcast_arrays(-(DSD - DSO)*c - u*s,
+                                          -(DSD - DSO)*s + u*c, v + 0*c), -1)
+    return pt_src, pt_trg
 
-def discretized_sphere_exact(s, nx, ny, nz, d_pix=1.0, ns=8):
-    """Voxelized sphere: each voxel = val * (fraction of voxel inside sphere).
 
-    s = (x0, y0, z0, r[, val]) in world units; image centred on the origin
-    (same convention as the projectors).  Voxels entirely inside/outside are
-    set exactly; boundary voxels use ns x ns Gauss-Legendre quadrature in
-    (x, y) with the exact z overlap (accuracy ~1e-4 relative: the integrand
-    has a square-root singularity at the sphere's rim).
+def _parallel_ends(ang_arr, u_sub, v_sub):
+    """Return two points on each parallel ray (na, nu, nv, ku, kv, 3)."""
+    c = np.cos(ang_arr)[:, None, None, None, None]
+    s = np.sin(ang_arr)[:, None, None, None, None]
+    u = u_sub[None, :, None, :, None]
+    v = v_sub[None, None, :, None, :]
+    pt_src = np.stack(np.broadcast_arrays(-u*s, u*c, v + 0*c), -1)
+    r_hat = np.stack(np.broadcast_arrays(c, s, 0*c), -1)
+    return pt_src, pt_src + r_hat
+
+
+def _square_ends(nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p, dsrc_z,
+                 su, sv, ssrc_p, ssrc_z, n_sub):
+    """Return source and detector points of the square geometry,
+    (4, nsrc_p, nsrc_z, nu, nv, ku, kv, 3), and Gauss weights wu, wv."""
+    norm = np.array([[-1, 0], [0, -1], [1, 0], [0, 1]], dtype=float)
+    side = np.array([[0, 1], [-1, 0], [0, -1], [1, 0]], dtype=float)
+    u_arr = du*(np.arange(nu) - (nu - 1)/2 + su)
+    v_arr = dv*(np.arange(nv) - (nv - 1)/2 + sv)
+    src_p_arr = dsrc_p*(np.arange(nsrc_p) - (nsrc_p - 1)/2) + ssrc_p
+    src_z_arr = dsrc_z*(np.arange(nsrc_z) - (nsrc_z - 1)/2) + ssrc_z
+    u_sub, wu = _sub_bins(u_arr, du, n_sub)
+    v_sub, wv = _sub_bins(v_arr, dv, n_sub)
+
+    k = (slice(None),) + (None,)*6
+    n_x, n_y = norm[:, 0][k], norm[:, 1][k]
+    s_x, s_y = side[:, 0][k], side[:, 1][k]
+    p = src_p_arr[None, :, None, None, None, None, None]
+    z = src_z_arr[None, None, :, None, None, None, None]
+    u = u_sub[None, None, None, :, None, :, None]
+    v = v_sub[None, None, None, None, :, None, :]
+    pt_src = np.stack(np.broadcast_arrays(-DSO*n_x + p*s_x,
+                                          -DSO*n_y + p*s_y, z + 0*n_x), -1)
+    pt_trg = np.stack(np.broadcast_arrays(pt_src[..., 0] + DSD*n_x + u*s_x,
+                                          pt_src[..., 1] + DSD*n_y + u*s_y,
+                                          z + v), -1)
+    return pt_src, pt_trg, wu, wv
+
+
+def _bin_mean(L, wu, wv):
+    """Average (..., ku, kv) Gauss samples over the last two axes."""
+    return np.einsum('...kl,k,l->...', L, wu, wv)
+
+
+# ----------------------------------------------------------------------------
+# Chords through shapes
+# ----------------------------------------------------------------------------
+def sphere_chords(S, pt_src, pt_trg, rho=1.0):
     """
-    (x0, y0, z0, r), val = _shape_val(s, 4)
+    Return rho times the chord of each line through a sphere.
 
-    def bnds(n, c):
-        b = d_pix*(np.arange(n + 1) - n/2) - c
-        return b[:-1], b[1:]
+    Parameters
+    ----------
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    pt_src, pt_trg : (..., 3) array_like
+        Two points on each line [length]; they broadcast.
+    rho : float, optional
+        Value inside the sphere. Default is 1.
 
-    xl, xr = bnds(nx, x0)
-    yl, yr = bnds(ny, y0)
-    zl, zr = bnds(nz, z0)
-    XL, YL, ZL = np.meshgrid(xl, yl, zl, indexing='ij')
-    XR, YR, ZR = np.meshgrid(xr, yr, zr, indexing='ij')
-
-    def near(lo, hi):
-        return np.clip(0.0, lo, hi)
-
-    def far(lo, hi):
-        return np.maximum(np.abs(lo), np.abs(hi))
-
-    d_min = np.sqrt(near(XL, XR)**2 + near(YL, YR)**2 + near(ZL, ZR)**2)
-    d_max = np.sqrt(far(XL, XR)**2 + far(YL, YR)**2 + far(ZL, ZR)**2)
-
-    frac = np.zeros((nx, ny, nz))
-    frac[d_max <= r] = 1.0
-    bd = (d_min < r) & (d_max > r)
-    if bd.any():
-        g, w = _gauss(ns)
-        xq = (0.5*(XL[bd] + XR[bd]))[:, None] + d_pix*g[None, :]     # (Nb, ns)
-        yq = (0.5*(YL[bd] + YR[bd]))[:, None] + d_pix*g[None, :]
-        h2 = r*r - xq[:, :, None]**2 - yq[:, None, :]**2              # (Nb, ns, ns)
-        h = np.sqrt(np.clip(h2, 0, None))
-        zlo = np.maximum(ZL[bd][:, None, None], -h)
-        zhi = np.minimum(ZR[bd][:, None, None], h)
-        ov = np.clip(zhi - zlo, 0, None)*(h2 > 0)
-        frac[bd] = np.einsum('bij,i,j->b', ov, w, w)/d_pix
-    return (val*frac).astype(np.float32)
-
-
-def discretized_circle_exact(s, nx, ny, d_pix=1.0, ns=16):
-    """2D analogue of discretized_sphere_exact; s = (x0, y0, r[, val])."""
-    (x0, y0, r), val = _shape_val(s, 3)
-    xb = d_pix*(np.arange(nx + 1) - nx/2) - x0
-    yb = d_pix*(np.arange(ny + 1) - ny/2) - y0
-    g, w = _gauss(ns)
-    xq = 0.5*(xb[:-1] + xb[1:])[:, None] + d_pix*g[None, :]           # (nx, ns)
-    h2 = r*r - xq**2
-    h = np.sqrt(np.clip(h2, 0, None))
-    ov = np.clip(np.minimum(yb[None, None, 1:], h[:, :, None])
-                 - np.maximum(yb[None, None, :-1], -h[:, :, None]), 0, None)
-    ov *= (h2 > 0)[:, :, None]
-    frac = np.einsum('xqy,q->xy', ov, w)/d_pix
-    return (val*frac).astype(np.float32)
-
-
-def discretized_sphere_approx(s, nx, ny, nz, d_pix=1.0):
-    """Cheap anti-aliased sphere: linear ramp of the signed distance over
-    half a voxel diagonal.  s = (x0, y0, z0, r[, val])."""
-    (x0, y0, z0, r), val = _shape_val(s, 4)
-    x = d_pix*(np.arange(nx)[:, None, None] + 0.5 - nx/2) - x0
-    y = d_pix*(np.arange(ny)[None, :, None] + 0.5 - ny/2) - y0
-    z = d_pix*(np.arange(nz)[None, None, :] + 0.5 - nz/2) - z0
-    d = np.sqrt(x*x + y*y + z*z) - r
-    w = d_pix*np.sqrt(3)/2
-    return (val*np.clip(0.5 - d/w, 0, 1)).astype(np.float32)
-
-
-######################################################
-# Line integrals - circles / spheres
-######################################################
-
-def analytic_sino_sphere_gen(src, det, sphere, rho=1.0):
-    """Chord length * rho of src->det rays through a sphere (broadcasting).
-
-    src, det : (..., 3);  sphere : (cx, cy, cz, r)
+    Returns
+    -------
+    L : (...) ndarray
+        Line integrals [value*length].
     """
-    C = np.asarray(sphere[:3], dtype=float)
-    r = sphere[3]
-    v = np.asarray(det, dtype=float) - np.asarray(src, dtype=float)
-    vhat = v/np.linalg.norm(v, axis=-1, keepdims=True)
-    w = C - src
-    t = np.sum(w*vhat, axis=-1)
+    pt_c = np.asarray(S[:3], dtype=float)
+    r = S[3]
+    pt_src = np.asarray(pt_src, dtype=float)
+    r_vec = np.asarray(pt_trg, dtype=float) - pt_src
+    r_hat = r_vec/np.linalg.norm(r_vec, axis=-1, keepdims=True)
+    w = pt_c - pt_src
+    t = np.sum(w*r_hat, axis=-1)
     d2 = np.sum(w*w, axis=-1) - t*t
     return 2.0*rho*np.sqrt(np.clip(r*r - d2, 0, None))
 
 
-def analytic_sino_circle_par(s, ang, u, du=None, n_sub=1):
-    """Parallel-beam sinogram of a circle, shape ang.shape + u.shape.
-
-    Signed distance from the centre to ray u is u - u_c with
-    u_c = -sin*x0 + cos*y0 (the centre's detector coordinate).
+def polyhedron_chords(P, pt_src, pt_trg, rho=1.0):
     """
-    (x0, y0, r), val = _shape_val(s, 3)
-    ang = np.asarray(ang, dtype=float)
-    u = np.asarray(u, dtype=float)
-    u_sub, w = _sub_bins(u.ravel(), du, n_sub)
-    u_c = (-np.sin(ang)*x0 + np.cos(ang)*y0)[..., None, None]
-    p = u_sub - u_c
-    out = 2.0*val*np.sqrt(np.clip(r*r - p*p, 0, None)) @ w
-    return out.reshape(ang.shape + u.shape)
+    Return rho times the chord of each line through a convex polyhedron.
 
+    Parameters
+    ----------
+    P : (n_pl, 4) array_like
+        Planes [n, d] with the inside n.x <= d.
+    pt_src, pt_trg : (..., 3) array_like
+        Two points on each line [length]; they broadcast.
+    rho : float, optional
+        Value inside the polyhedron. Default is 1.
 
-def analytic_sino_circle_fan(s, ang, u, DSO, DSD, du=None, n_sub=1):
-    """Flat-detector fan-beam sinogram of a circle, shape ang.shape + u.shape.
-
-    Ray u leaves the source at angle theta + pi - gamma, gamma = atan(u/DSD);
-    its signed distance from (x0, y0) is
-        x0*sin(theta-gamma) - y0*cos(theta-gamma) + DSO*sin(gamma).
+    Returns
+    -------
+    L : (...) ndarray
+        Line integrals [value*length].
     """
-    (x0, y0, r), val = _shape_val(s, 3)
-    ang = np.asarray(ang, dtype=float)
-    u = np.asarray(u, dtype=float)
-    u_sub, w = _sub_bins(u.ravel(), du, n_sub)
-    gamma = np.arctan(u_sub/DSD)
-    phi = ang[..., None, None] - gamma
-    p = x0*np.sin(phi) - y0*np.cos(phi) + DSO*np.sin(gamma)
-    out = 2.0*val*np.sqrt(np.clip(r*r - p*p, 0, None)) @ w
-    return out.reshape(ang.shape + u.shape)
-
-
-def analytic_sino_sphere_cone(s, ang, u, v, DSO, DSD, du=None, dv=None, n_sub=1):
-    """Flat-panel cone-beam sinogram of a sphere, shape (na, nu, nv).
-
-    Exact 3D point-to-line distance (the previous p_xy/p_z split was only an
-    approximation, wrong by up to ~10% of the chord even for a centred
-    sphere).  n_sub > 1 averages over each detector element.
-    """
-    (x0, y0, z0, r), val = _shape_val(s, 4)
-    ang = np.atleast_1d(np.asarray(ang, dtype=float))
-    u_sub, wu = _sub_bins(np.asarray(u).ravel(), du, n_sub)        # (nu, ku)
-    v_sub, wv = _sub_bins(np.asarray(v).ravel(), dv, n_sub)        # (nv, kv)
-    c = np.cos(ang)[:, None, None, None, None]
-    sn = np.sin(ang)[:, None, None, None, None]
-    U = u_sub[None, :, None, :, None]
-    V = v_sub[None, None, :, None, :]
-    src = np.stack(np.broadcast_arrays(DSO*c, DSO*sn, 0*c), -1)
-    det = np.stack(np.broadcast_arrays(-(DSD - DSO)*c - U*sn,
-                                       -(DSD - DSO)*sn + U*c, V + 0*c), -1)
-    L = analytic_sino_sphere_gen(src, det, (x0, y0, z0, r), rho=val)
-    return np.einsum('aijkl,k,l->aij', L, wu, wv)
-
-
-def square_rays(nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0, dsrc_p=1.0,
-                dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0, ssrc_z=0.0, n_sub=1):
-    """Source and detector points of the square (translational) geometry,
-    same conventions as rd/dd square.  Returns src, det with shape
-    (4, nsrc_p, nsrc_z, nv, nu, kv, ku, 3) and Gauss weights (wv, wu)."""
-    norm = np.array([[-1, 0], [0, -1], [1, 0], [0, 1]], dtype=float)
-    side = np.array([[0, 1], [-1, 0], [0, -1], [1, 0]], dtype=float)
-    u = du*(np.arange(nu) - (nu - 1)/2 + su)
-    v = dv*(np.arange(nv) - (nv - 1)/2 + sv)
-    src_p = dsrc_p*(np.arange(nsrc_p) - (nsrc_p - 1)/2) + ssrc_p
-    src_z = dsrc_z*(np.arange(nsrc_z) - (nsrc_z - 1)/2) + ssrc_z
-    u_sub, wu = _sub_bins(u, du, n_sub)
-    v_sub, wv = _sub_bins(v, dv, n_sub)
-    K = norm[:, 0][:, None, None, None, None, None, None]
-    shp = (slice(None),) + (None,)*6
-    nx_, ny_ = norm[:, 0][shp], norm[:, 1][shp]
-    sx, sy = side[:, 0][shp], side[:, 1][shp]
-    P = src_p[None, :, None, None, None, None, None]
-    Z = src_z[None, None, :, None, None, None, None]
-    U = u_sub[None, None, None, None, :, None, :]
-    V = v_sub[None, None, None, :, None, :, None]
-    src = np.stack(np.broadcast_arrays(-DSO*nx_ + P*sx, -DSO*ny_ + P*sy, Z + 0*K), -1)
-    det = np.stack(np.broadcast_arrays(src[..., 0] + DSD*nx_ + U*sx,
-                                       src[..., 1] + DSD*ny_ + U*sy, Z + V), -1)
-    return src, det, wv, wu
-
-
-def _square_avg(L, wv, wu):
-    """(4, p, z, nv, nu, kv, ku) -> dd layout (p, z, nv, nu, 4)."""
-    return np.einsum('spzvukl,k,l->pzvus', L, wv, wu)
-
-
-def analytic_sino_sphere_square(s, nu, nv, nsrc_p, nsrc_z, DSO, DSD,
-                                du=1.0, dv=1.0, dsrc_p=1.0, dsrc_z=1.0,
-                                su=0.0, sv=0.0, ssrc_p=0.0, ssrc_z=0.0,
-                                n_sub=1):
-    """Square (translational) geometry sinogram of a sphere, matching
-    rd.aw_fp_square / dd.dd_fp_square conventions.  Returns the dd layout
-    [nsrc_p, nsrc_z, nv, nu, 4].  su, sv in bins; ssrc_* in world units."""
-    (x0, y0, z0, r), val = _shape_val(s, 4)
-    src, det, wv, wu = square_rays(nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p,
-                                   dsrc_z, su, sv, ssrc_p, ssrc_z, n_sub)
-    return _square_avg(analytic_sino_sphere_gen(src, det, (x0, y0, z0, r), rho=val), wv, wu)
-
-
-def analytic_sino_polyhedron_square(planes, nu, nv, nsrc_p, nsrc_z, DSO, DSD,
-                                    du=1.0, dv=1.0, dsrc_p=1.0, dsrc_z=1.0,
-                                    su=0.0, sv=0.0, ssrc_p=0.0, ssrc_z=0.0,
-                                    n_sub=1, rho=1.0):
-    """Square geometry sinogram of a convex polyhedron (dd layout)."""
-    src, det, wv, wu = square_rays(nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p,
-                                   dsrc_z, su, sv, ssrc_p, ssrc_z, n_sub)
-    return _square_avg(polyhedron_chords(src, det, planes, rho), wv, wu)
-
-
-######################################################
-# Line integrals - convex polyhedra
-######################################################
-
-def polyhedron_chords(src, det, planes, rho=1.0):
-    """Chord length * rho of src -> det rays (broadcasting (..., 3)) through a
-    convex polyhedron; planes (M, 4) [n, d] with interior n.x <= d."""
-    src = np.asarray(src, dtype=float)
-    det = np.asarray(det, dtype=float)
-    planes = np.asarray(planes, dtype=float)
-    d = det - src
-    src, d = np.broadcast_arrays(src, d)
-    ray_len = np.linalg.norm(d, axis=-1)
-    # Rays are infinite lines: allow t outside [0, 1]
-    t_enter = np.full(ray_len.shape, -np.inf)
-    t_exit = np.full(ray_len.shape, np.inf)
-    for plane in planes:
-        n, c = plane[:3], plane[3]
-        num = c - src @ n
-        den = d @ n
-        parallel = np.abs(den) < EPS*ray_len
+    P = np.asarray(P, dtype=float)
+    pt_src = np.asarray(pt_src, dtype=float)
+    r_vec = np.asarray(pt_trg, dtype=float) - pt_src
+    pt_src, r_vec = np.broadcast_arrays(pt_src, r_vec)
+    r_len = np.linalg.norm(r_vec, axis=-1)
+    # Lines are infinite: t may fall outside [0, 1]
+    t_entry = np.full(r_len.shape, -np.inf)
+    t_exit = np.full(r_len.shape, np.inf)
+    for plane in P:
+        n, d = plane[:3], plane[3]
+        num = d - pt_src @ n
+        den = r_vec @ n
+        parallel = np.abs(den) < EPS*r_len
         t = np.divide(num, den, out=np.zeros_like(den), where=~parallel)
-        t_enter = np.where(~parallel & (den < 0), np.maximum(t_enter, t), t_enter)
-        t_exit = np.where(~parallel & (den > 0), np.minimum(t_exit, t), t_exit)
-        outside = parallel & (num < 0)             # parallel and src.n > c
-        t_enter = np.where(outside, np.inf, t_enter)
+        t_entry = np.where(~parallel & (den < 0), np.maximum(t_entry, t),
+                           t_entry)
+        t_exit = np.where(~parallel & (den > 0), np.minimum(t_exit, t),
+                          t_exit)
+        outside = parallel & (num < 0)
+        t_entry = np.where(outside, np.inf, t_entry)
         t_exit = np.where(outside, -np.inf, t_exit)
-    L = np.where(t_exit > t_enter, (t_exit - t_enter)*ray_len, 0.0)
+    L = np.where(t_exit > t_entry, (t_exit - t_entry)*r_len, 0.0)
     return rho*np.nan_to_num(L, nan=0.0, posinf=0.0)
 
 
-def analytic_sino_polyhedron_gen(src, det, u_cnt, v_cnt, u_hat, v_hat, planes):
-    """Chord lengths of src -> detector-pixel rays through a convex polyhedron.
-
-    det : (3,) detector centre;  u_cnt, v_cnt : pixel-centre offsets.
-    planes : (M, 4) [nx, ny, nz, d] with interior  n.x <= d  (cube_planes).
-    Rays are treated as infinite lines (object between source and detector).
+def box_planes(pt_c, size):
     """
-    uv = detector_grid(det, u_cnt, v_cnt, u_hat=u_hat, v_hat=v_hat)
-    return polyhedron_chords(np.asarray(src, dtype=float), uv, planes)
+    Return the planes of an axis-aligned box.
 
+    Parameters
+    ----------
+    pt_c : (3,) array_like
+        Box centre [length].
+    size : (3,) array_like
+        Side lengths [length].
 
-def analytic_sino_polyhedron_cone(planes, ang, u, v, DSO, DSD, du=None, dv=None,
-                                  n_sub=1, rho=1.0):
-    """Cone-beam line integrals of a convex polyhedron, (na, nu, nv).
-    n_sub > 1 averages over each detector element (Gauss-Legendre)."""
-    ang = np.atleast_1d(np.asarray(ang, dtype=float))
-    u_sub, wu = _sub_bins(np.asarray(u).ravel(), du, n_sub)
-    v_sub, wv = _sub_bins(np.asarray(v).ravel(), dv, n_sub)
-    c = np.cos(ang)[:, None, None, None, None]
-    sn = np.sin(ang)[:, None, None, None, None]
-    U = u_sub[None, :, None, :, None]
-    V = v_sub[None, None, :, None, :]
-    src = np.stack(np.broadcast_arrays(DSO*c, DSO*sn, 0*c), -1)
-    det = np.stack(np.broadcast_arrays(-(DSD - DSO)*c - U*sn,
-                                       -(DSD - DSO)*sn + U*c, V + 0*c), -1)
-    L = polyhedron_chords(src, det, planes, rho)
-    return np.einsum('aijkl,k,l->aij', L, wu, wv)
-
-
-def analytic_sino_polyhedron_par(planes, ang, u, v=(0.0,), du=None, dv=None,
-                                 n_sub=1, rho=1.0):
-    """Parallel-beam line integrals of a convex polyhedron, (na, nu, nv);
-    rays along (cos, sin, 0) through u*(-sin, cos, 0) + v*z."""
-    ang = np.atleast_1d(np.asarray(ang, dtype=float))
-    u_sub, wu = _sub_bins(np.asarray(u).ravel(), du, n_sub)
-    v_sub, wv = _sub_bins(np.atleast_1d(np.asarray(v, dtype=float)), dv, n_sub)
-    c = np.cos(ang)[:, None, None, None, None]
-    sn = np.sin(ang)[:, None, None, None, None]
-    U = u_sub[None, :, None, :, None]
-    V = v_sub[None, None, :, None, :]
-    p0 = np.stack(np.broadcast_arrays(-U*sn, U*c, V + 0*c), -1)
-    dirn = np.stack(np.broadcast_arrays(c, sn, 0*c), -1)
-    L = polyhedron_chords(p0, p0 + dirn, planes, rho)
-    return np.einsum('aijkl,k,l->aij', L, wu, wv)
-
-
-######################################################
-# Volume integration (object volume inside each pixel's frustum)
-######################################################
-
-def analytic_sino_sphere_frustum_vol(src, det, u_bnd, v_bnd, u_hat, v_hat,
-                                     sphere, rho=1.0, nodes=8):
-    """Volume of a sphere inside each detector pixel's frustum (apex at the
-    point source, truncated by the detector plane).
-
-    V_pix = integral over the pixel of (t_out^3 - t_in^3)/3 * cos(psi)/R^2 dA
-    (spherical coordinates about the source).  Gauss-Legendre (nodes^2 per
-    pixel); sum over pixels -> 4/3 pi r^3 when the detector covers the sphere.
+    Returns
+    -------
+    P : (6, 4) ndarray
+        Planes [n, d] with the inside n.x <= d.
     """
-    src = np.asarray(src, dtype=float)
-    det = np.asarray(det, dtype=float)
-    u_hat = np.asarray(u_hat, dtype=float)
-    v_hat = np.asarray(v_hat, dtype=float)
-    C = np.asarray(sphere[:3], dtype=float)
-    r = sphere[3]
-    u_bnd = np.asarray(u_bnd, dtype=float)
-    v_bnd = np.asarray(v_bnd, dtype=float)
-    du_arr = np.diff(u_bnd)
-    dv_arr = np.diff(v_bnd)
-    g, w = _gauss(nodes)
-    uq = (0.5*(u_bnd[:-1] + u_bnd[1:]))[:, None] + du_arr[:, None]*g    # (nu, k)
-    vq = (0.5*(v_bnd[:-1] + v_bnd[1:]))[:, None] + dv_arr[:, None]*g    # (nv, k)
-    P = (det + uq[:, None, :, None, None]*u_hat
-         + vq[None, :, None, :, None]*v_hat)                           # (nu,nv,k,k,3)
-    ray = P - src
-    R = np.linalg.norm(ray, axis=-1)
-    rhat = ray/R[..., None]
-    n_det = np.cross(u_hat, v_hat)
-    n_det /= np.linalg.norm(n_det)
-    cos_psi = np.abs(rhat @ n_det)
-    wc = C - src
-    tc = rhat @ wc
-    h2 = r*r - (np.sum(wc*wc) - tc*tc)
-    h = np.sqrt(np.clip(h2, 0, None))
-    t_in = np.clip(tc - h, 0, R)
-    t_out = np.clip(tc + h, 0, R)
-    f = (t_out**3 - t_in**3)/3*cos_psi/R**2*(h2 > 0)
-    return rho*np.einsum('ijkl,k,l->ij', f, w, w)*du_arr[:, None]*dv_arr[None, :]
+    pt_c = np.asarray(pt_c, dtype=float)
+    half = np.asarray(size, dtype=float)/2
+    lo, hi = pt_c - half, pt_c + half
+    return np.array([[1., 0., 0., hi[0]], [-1., 0., 0., -lo[0]],
+                     [0., 1., 0., hi[1]], [0., -1., 0., -lo[1]],
+                     [0., 0., 1., hi[2]], [0., 0., -1., -lo[2]]])
 
 
-def analytic_sino_sphere_gen_vol(src_centers, det_centers, eu, ev, du, dv, sphere,
-                                 src_size=(0, 0), src_nodes=2, det_nodes=4, rho=1.0):
-    """Pixel- (and focal-spot-) averaged line integrals of a sphere.
-
-    Despite the name this is a *mean line integral* over each detector pixel
-    (comparable to pd/dd), not a volume.  Focal-spot offsets are along the
-    detector axes eu, ev (previously fixed world y, z, which is wrong for any
-    rotated view).  Returns src.shape[:-1] + (Nu, Nv).
+def polyhedron_vertices(P):
     """
-    src_centers = np.atleast_2d(np.asarray(src_centers, dtype=float))
-    eu = np.asarray(eu, dtype=float)
-    ev = np.asarray(ev, dtype=float)
-    src_shape = src_centers.shape[:-1]
-    src_flat = src_centers.reshape(-1, 3)
-    Nu, Nv, _ = det_centers.shape
-    det_flat = det_centers.reshape(-1, 3)
+    Return the vertices of a convex polyhedron.
 
-    g, w = _gauss(det_nodes)
-    det_off = (du*g[:, None, None]*eu + dv*g[None, :, None]*ev).reshape(-1, 3)
-    det_w = np.outer(w, w).ravel()
-    gs, ws = _gauss(src_nodes)
-    src_off = (src_size[0]*gs[:, None, None]*eu
-               + src_size[1]*gs[None, :, None]*ev).reshape(-1, 3)
-    src_w = np.outer(ws, ws).ravel()
+    Parameters
+    ----------
+    P : (n_pl, 4) array_like
+        Planes [n, d] with the inside n.x <= d.
 
-    proj = np.zeros((src_flat.shape[0], Nu*Nv))
-    for doff, dw in zip(det_off, det_w):
-        for soff, sw in zip(src_off, src_w):
-            proj += dw*sw*analytic_sino_sphere_gen((src_flat + soff)[:, None, :],
-                                                   (det_flat + doff)[None, :, :],
-                                                   sphere, rho=rho)
-    return proj.reshape(*src_shape, Nu, Nv)
-
-
-def analytic_sino_sphere_cone_vol(s, ang, u, v, DSO, DSD, det_nodes=4):
-    """Pixel-averaged cone-beam line integrals via analytic_sino_sphere_gen_vol."""
-    (x0, y0, z0, r), val = _shape_val(s, 4)
-    du = u[1] - u[0]
-    dv = v[1] - v[0]
-    src0 = np.array([DSO, 0, 0])
-    det0 = np.array([-(DSD - DSO), 0, 0])
-    det_cnts, src_cnts, u_hats, v_hats = circular_detector_geometry(ang, det0, src0)
-    proj = np.empty([np.size(ang), np.size(u), np.size(v)])
-    for i, (src_cnt, det_cnt, u_hat, v_hat) in enumerate(zip(src_cnts, det_cnts, u_hats, v_hats)):
-        dets = detector_grid(det_cnt, u, v, u_hat=u_hat, v_hat=v_hat)
-        proj[i] = analytic_sino_sphere_gen_vol(src_cnt, dets, u_hat, v_hat, du, dv,
-                                               (x0, y0, z0, r), det_nodes=det_nodes,
-                                               rho=val)[0]
-    return proj
-
-
-def convex_polyhedron_volume(vertices):
-    if len(vertices) < 4:
-        return 0.0
-    try:
-        return ConvexHull(vertices).volume
-    except QhullError:
-        return 0.0
-
-
-def analytic_sino_polyhedron_gen_vol(src, det, u_bnd, v_bnd, u_hat, v_hat, planes_polyhedron):
-    """Volume of a convex polyhedron inside each pixel frustum."""
-    src = np.asarray(src, dtype=float)
-    u_hat = np.asarray(u_hat, dtype=float)
-    v_hat = np.asarray(v_hat, dtype=float)
-    Nu = len(u_bnd) - 1
-    Nv = len(v_bnd) - 1
-    nfaces = planes_polyhedron.shape[0]
-
-    uv = detector_grid(det, u_bnd, v_bnd, u_hat=u_hat, v_hat=v_hat)
-    u_coord_bot, u_coord_top = uv[:, 0, :], uv[:, -1, :]
-    v_coord_lft, v_coord_rgt = uv[0, :, :], uv[-1, :, :]
-
-    # Orient frustum planes with the *detector* axes (a fixed world y/z
-    # reference flips planes for rotated views).
-    planes_u = plane_from_pts(src, u_coord_bot, u_coord_top, src + u_hat)
-    planes_v = plane_from_pts(src, v_coord_lft, v_coord_rgt, src + v_hat)
-    planes_uv = plane_from_pts(u_coord_bot[0], u_coord_top[0], u_coord_bot[-1], src)
-
-    planes = np.empty([nfaces + 5, 4], dtype=float)
-    planes[5:, :] = planes_polyhedron
-    planes[4, :] = planes_uv
-    proj = np.empty((Nu, Nv))
-    for i in range(Nu):
-        planes[0, :] = planes_u[i, :]
-        planes[1, :] = -planes_u[i + 1, :]
-        for j in range(Nv):
-            planes[2, :] = planes_v[j, :]
-            planes[3, :] = -planes_v[j + 1, :]
-            proj[i, j] = convex_polyhedron_volume(intersection_vertices(planes))
-    return proj
-
-
-def analytic_sino_polyhedron_cone_vol(planes_polyhedron, ang, u_bnd, v_bnd, DSO, DSD):
-    src0 = np.array([DSO, 0, 0])
-    det0 = np.array([-(DSD - DSO), 0, 0])
-    det_cnts, src_cnts, u_hats, v_hats = circular_detector_geometry(ang, det0, src0)
-    proj = np.empty([np.size(ang), len(u_bnd) - 1, len(v_bnd) - 1])
-    for i, (src_cnt, det_cnt, u_hat, v_hat) in enumerate(zip(src_cnts, det_cnts, u_hats, v_hats)):
-        proj[i] = analytic_sino_polyhedron_gen_vol(src_cnt, det_cnt, u_bnd, v_bnd,
-                                                   u_hat, v_hat, planes_polyhedron)
-    return proj
-
-
-def sphere_clip_volume(planes, center, radius, dirs, weights):
-    """Volume of sphere ∩ {n.x <= d} by radial integration from the sphere
-    centre over Lebedev directions (valid for any convex clip region).
-
-    Lebedev points that lie exactly on a plane through the centre get half
-    weight, so symmetric cases (e.g. a plane bisecting the sphere) are not
-    biased by the tie.  Converges slowly when planes cut the sphere (the
-    integrand has kinks); prefer analytic_sino_sphere_frustum_vol for pixels.
+    Returns
+    -------
+    V : (n_v, 3) ndarray
+        Unique vertices (rounded to 1e-8), empty if the polyhedron is.
     """
-    center = np.asarray(center, dtype=float)
-    A = np.asarray(dirs) @ planes[:, :3].T                 # (Nq, M)
-    b = planes[:, 3] - planes[:, :3] @ center              # (M,)
-    tol = 1e-12
-    with np.errstate(divide='ignore', invalid='ignore'):
-        t = b[None, :]/A
-    rmax = np.min(np.where(A > tol, t, np.inf), axis=1, initial=np.inf)
-    rmin = np.max(np.where(A < -tol, t, -np.inf), axis=1, initial=-np.inf)
-    par = np.abs(A) <= tol
-    w_par = np.prod(np.where(par & (np.abs(b) <= tol), 0.5,
-                             np.where(par & (b < 0), 0.0, 1.0)), axis=1)
-    rmin = np.maximum(rmin, 0.0)
-    rmax = np.minimum(rmax, radius)
-    contrib = np.where(rmax > rmin, rmax**3 - rmin**3, 0.0)
-    return float(np.sum(weights*w_par*contrib)/3.0)
-
-
-def analytic_sino_sphere(src, det, u_bnd, v_bnd, u_hat, v_hat, center, radius,
-                         rho=1.0, nodes=8):
-    """Sphere volume in each pixel frustum, (Nu, Nv).  (Replaces the previous
-    work-in-progress Lebedev version.)"""
-    return analytic_sino_sphere_frustum_vol(src, det, u_bnd, v_bnd, u_hat, v_hat,
-                                            (*center, radius), rho=rho, nodes=nodes)
-
-
-analytic_sino_sphere2 = analytic_sino_sphere
-
-
-##################
-# Utility functions
-##################
-
-def detector_grid(det_center, u_arr, v_arr, u_hat=(1., 0., 0.), v_hat=(0., 0., 1.)):
-    """(m, n, 3) coordinates det_center + u*u_hat + v*v_hat."""
-    det_center = np.asarray(det_center, dtype=float)
-    if det_center.shape != (3,):
-        raise ValueError("det_center must be a single (3,) point")
-    u_arr = np.asarray(u_arr, dtype=float)
-    v_arr = np.asarray(v_arr, dtype=float)
-    u_hat = np.asarray(u_hat, dtype=float)
-    v_hat = np.asarray(v_hat, dtype=float)
-    return (det_center[None, None, :] + u_arr[:, None, None]*u_hat[None, None, :]
-            + v_arr[None, :, None]*v_hat[None, None, :])
-
-
-def detector_grid_quadrature(det_center, u_arr, v_arr, du=None, dv=None,
-                             det_nodes=(2, 2), u_hat=(1., 0., 0.), v_hat=(0., 0., 1.)):
-    det_center = np.asarray(det_center, dtype=float)
-    u_arr = np.asarray(u_arr, dtype=float)
-    v_arr = np.asarray(v_arr, dtype=float)
-    u_hat = np.asarray(u_hat, dtype=float)
-    v_hat = np.asarray(v_hat, dtype=float)
-    du = u_arr[1] - u_arr[0] if du is None else du
-    dv = v_arr[1] - v_arr[0] if dv is None else dv
-    gu, wu = np.polynomial.legendre.leggauss(det_nodes[0])
-    gv, wv = np.polynomial.legendre.leggauss(det_nodes[1])
-    Uq, Vq = np.meshgrid(gu, gv, indexing='ij')
-    uq = (0.5*du*Uq).ravel()
-    vq = (0.5*dv*Vq).ravel()
-    wq = np.outer(wu, wv).ravel()
-    det_positions = (det_center[None, None, None, :]
-                     + (u_arr[:, None, None] + uq[None, None, :])[..., None]*u_hat
-                     + (v_arr[None, :, None] + vq[None, None, :])[..., None]*v_hat)
-    return det_positions, wq
-
-
-def circular_detector_geometry(angles, det_center0, src_center0, isocenter=(0.0, 0.0, 0.0)):
-    """Rotate source/detector about z.  Returns det_center, src_center, u_hat,
-    v_hat (each (n, 3)).  u_hat = (-sin, cos, 0) for the default geometry."""
-    angles = np.atleast_1d(np.asarray(angles, dtype=float))
-    det_center0 = np.asarray(det_center0, dtype=float)
-    src_center0 = np.asarray(src_center0, dtype=float)
-    isocenter = np.asarray(isocenter, dtype=float)
-    r0 = det_center0 - isocenter
-    r1 = src_center0 - isocenter
-    c, s = np.cos(angles), np.sin(angles)
-
-    def rot(r):
-        return np.column_stack([c*r[0] - s*r[1], s*r[0] + c*r[1],
-                                np.full_like(c, r[2])]) + isocenter
-
-    det_center = rot(r0)
-    src_center = rot(r1)
-    # Normal from detector towards source (robust when the detector sits at
-    # the isocentre, DSD == DSO)
-    n_hat = src_center - det_center
-    n_hat[:, 2] = 0.0
-    n_hat /= np.linalg.norm(n_hat, axis=1, keepdims=True)
-    v_hat = np.tile([0.0, 0.0, 1.0], (len(angles), 1))
-    u_hat = np.cross(v_hat, n_hat)
-    u_hat /= np.linalg.norm(u_hat, axis=1, keepdims=True)
-    return det_center, src_center, u_hat, v_hat
-
-
-def cube_planes(center, side_lengths):
-    """Axis-aligned box as planes [n, d] with interior n.x <= d."""
-    center = np.asarray(center, dtype=float)
-    mins = center - np.asarray(side_lengths, dtype=float)/2.
-    maxs = center + np.asarray(side_lengths, dtype=float)/2.
-    return np.array([[1., 0., 0., maxs[0]], [-1., 0., 0., -mins[0]],
-                     [0., 1., 0., maxs[1]], [0., -1., 0., -mins[1]],
-                     [0., 0., 1., maxs[2]], [0., 0., -1., -mins[2]]])
-
-
-def plane_from_pts(p0, p1, p2, reference_point):
-    """Plane [n, d] (n.x = d, |n| = 1) through three points, oriented so the
-    reference point is on the negative side (n.x <= d).  Broadcasts."""
-    n = np.cross(p1 - p0, p2 - p0)
-    n = n/np.linalg.norm(n, axis=-1, keepdims=True)
-    d = np.sum(n*p0, axis=-1)
-    plane = np.concatenate((n, np.asarray(d)[..., None]), axis=-1)
-    flip = np.sum(n*reference_point, axis=-1) > d + EPS
-    return np.where(np.asarray(flip)[..., None], -plane, plane)
-
-
-def intersection_vertices(planes):
+    P = np.asarray(P, dtype=float)
     verts = []
-    for idx in combinations(range(len(planes)), 3):
-        A = planes[idx, :3]
+    for idx in combinations(range(len(P)), 3):
+        A = P[list(idx), :3]
         if abs(np.linalg.det(A)) < EPS:
             continue
-        x = np.linalg.solve(A, planes[idx, 3])
-        if np.all(planes[:, :3] @ x <= planes[:, 3] + EPS):
-            verts.append(x)
+        pt = np.linalg.solve(A, P[list(idx), 3])
+        if np.all(P[:, :3] @ pt <= P[:, 3] + EPS):
+            verts.append(pt)
     if not verts:
         return np.empty((0, 3))
     return np.unique(np.round(np.asarray(verts), 8), axis=0)
 
 
-def unique_vertices(vertices, tol=1e-10):
-    vertices = np.asarray(vertices, dtype=float)
-    unique = []
-    for v in vertices:
-        if not any(np.linalg.norm(v - u) < tol for u in unique):
-            unique.append(v)
-    return np.asarray(unique)
+# ----------------------------------------------------------------------------
+# 2-D sinograms
+# ----------------------------------------------------------------------------
+def circle_sino_par_2d(C, ang_arr, u_arr, du=None, n_sub=1, rho=1.0):
+    """
+    Return the parallel-beam sinogram of a circle.
+
+    Parameters
+    ----------
+    C : (3,) array_like
+        Circle [x0, y0, r] [length].
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    u_arr : (nu,) array_like
+        Bin centres [length].
+    du : float, optional
+        Bin size for n_sub > 1 [length]. Default is the spacing of u_arr.
+    n_sub : int, optional
+        Gauss nodes per bin; 1 (default) samples the centre.
+    rho : float, optional
+        Value inside the circle. Default is 1.
+
+    Returns
+    -------
+    sino : ang_arr.shape + u_arr.shape ndarray
+        Line integrals [value*length].
+    """
+    x0, y0, r = C
+    ang_arr = np.asarray(ang_arr, dtype=float)
+    u_arr = np.asarray(u_arr, dtype=float)
+    u_sub, w = _sub_bins(u_arr, du, n_sub)
+    # The centre projects to u_c; ray u passes at distance u - u_c
+    u_c = (-np.sin(ang_arr)*x0 + np.cos(ang_arr)*y0)[..., None, None]
+    t = u_sub - u_c
+    sino = 2.0*rho*np.sqrt(np.clip(r*r - t*t, 0, None)) @ w
+    return sino.reshape(ang_arr.shape + u_arr.shape)
+
+
+def circle_sino_fan_2d(C, ang_arr, u_arr, DSO, DSD, du=None, n_sub=1,
+                       rho=1.0):
+    """
+    Return the flat-detector fan-beam sinogram of a circle.
+
+    Parameters
+    ----------
+    C : (3,) array_like
+        Circle [x0, y0, r] [length].
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    u_arr : (nu,) array_like
+        Bin centres on the detector [length].
+    DSO, DSD : float
+        Source-to-isocentre and source-to-detector distances [length].
+    du, n_sub, rho : optional
+        As in circle_sino_par_2d.
+
+    Returns
+    -------
+    sino : ang_arr.shape + u_arr.shape ndarray
+        Line integrals [value*length].
+
+    Notes
+    -----
+    Ray u leaves the source at angle ang + pi - gamma, gamma =
+    atan(u/DSD); its signed distance from (x0, y0) is
+    x0*sin(ang - gamma) - y0*cos(ang - gamma) + DSO*sin(gamma).
+    """
+    x0, y0, r = C
+    ang_arr = np.asarray(ang_arr, dtype=float)
+    u_arr = np.asarray(u_arr, dtype=float)
+    u_sub, w = _sub_bins(u_arr, du, n_sub)
+    gamma = np.arctan(u_sub/DSD)
+    phi = ang_arr[..., None, None] - gamma
+    t = x0*np.sin(phi) - y0*np.cos(phi) + DSO*np.sin(gamma)
+    sino = 2.0*rho*np.sqrt(np.clip(r*r - t*t, 0, None)) @ w
+    return sino.reshape(ang_arr.shape + u_arr.shape)
+
+
+def ellipse_sino_par_2d(E, ang_arr, u_arr, du=None, n_sub=1, rho=1.0):
+    """
+    Return the parallel-beam sinogram of an ellipse.
+
+    Parameters
+    ----------
+    E : (5,) array_like
+        Ellipse [x0, y0, a, b, theta]: centre [length], semi-axis a along
+        angle theta [rad] and b across it [length].
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    u_arr : (nu,) array_like
+        Bin centres [length].
+    du, n_sub, rho : optional
+        As in circle_sino_par_2d.
+
+    Returns
+    -------
+    sino : ang_arr.shape + u_arr.shape ndarray
+        Line integrals [value*length].
+
+    Notes
+    -----
+    A line at distance t from the centre, with unit normal at angle phi to
+    the a axis, cuts a chord 2*a*b*sqrt(f - t^2)/f, f = a^2 cos^2(phi) +
+    b^2 sin^2(phi). Here the normal is u_hat, so phi = ang + pi/2 - theta.
+    """
+    x0, y0, a, b, theta = E
+    ang_arr = np.asarray(ang_arr, dtype=float)
+    u_arr = np.asarray(u_arr, dtype=float)
+    u_sub, w = _sub_bins(u_arr, du, n_sub)
+    u_c = (-np.sin(ang_arr)*x0 + np.cos(ang_arr)*y0)[..., None, None]
+    t = u_sub - u_c
+    f = (a*a*np.sin(ang_arr - theta)**2
+         + b*b*np.cos(ang_arr - theta)**2)[..., None, None]
+    sino = (2.0*rho*a*b/f*np.sqrt(np.clip(f - t*t, 0, None))) @ w
+    return sino.reshape(ang_arr.shape + u_arr.shape)
 
 
 # ----------------------------------------------------------------------------
-# Names used by the test scripts
+# 3-D sinograms: circular parallel and cone beam
 # ----------------------------------------------------------------------------
-sphere_phantom_exact = discretized_sphere_exact
-analytic_circle_sino_par_2d = analytic_sino_circle_par
-analytic_circle_sino_fan_2d = analytic_sino_circle_fan
-analytic_sphere_sino_cone_3d = analytic_sino_sphere_cone
-analytic_sino_sphere_cone0 = analytic_sino_sphere_cone
-sphere_projection_gauss = analytic_sino_sphere_gen_vol
+def sphere_sino_par_3d(S, ang_arr, u_arr, v_arr, du=None, dv=None, n_sub=1,
+                       rho=1.0):
+    """
+    Return the parallel-beam sinogram of a sphere.
+
+    Parameters
+    ----------
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    u_arr, v_arr : (nu,), (nv,) array_like
+        Bin centres [length].
+    du, dv : float, optional
+        Bin sizes for n_sub > 1 [length]. Default is the spacing of u_arr
+        and v_arr.
+    n_sub : int, optional
+        Gauss nodes per bin and axis; 1 (default) samples the centre.
+    rho : float, optional
+        Value inside the sphere. Default is 1.
+
+    Returns
+    -------
+    sino : (na, nu, nv) ndarray
+        Line integrals [value*length].
+    """
+    ang_arr = np.atleast_1d(np.asarray(ang_arr, dtype=float))
+    u_sub, wu = _sub_bins(u_arr, du, n_sub)
+    v_sub, wv = _sub_bins(np.atleast_1d(v_arr), dv, n_sub)
+    pt_src, pt_trg = _parallel_ends(ang_arr, u_sub, v_sub)
+    return _bin_mean(sphere_chords(S, pt_src, pt_trg, rho), wu, wv)
+
+
+def sphere_sino_cone_3d(S, ang_arr, u_arr, v_arr, DSO, DSD, du=None,
+                        dv=None, n_sub=1, rho=1.0):
+    """
+    Return the flat-panel cone-beam sinogram of a sphere.
+
+    Parameters
+    ----------
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    u_arr, v_arr : (nu,), (nv,) array_like
+        Bin centres on the detector [length].
+    DSO, DSD : float
+        Source-to-isocentre and source-to-detector distances [length].
+    du, dv, n_sub, rho : optional
+        As in sphere_sino_par_3d.
+
+    Returns
+    -------
+    sino : (na, nu, nv) ndarray
+        Line integrals [value*length], exact 3-D point-to-line distance.
+    """
+    ang_arr = np.atleast_1d(np.asarray(ang_arr, dtype=float))
+    u_sub, wu = _sub_bins(u_arr, du, n_sub)
+    v_sub, wv = _sub_bins(np.atleast_1d(v_arr), dv, n_sub)
+    pt_src, pt_trg = _circular_ends(ang_arr, u_sub, v_sub, DSO, DSD)
+    return _bin_mean(sphere_chords(S, pt_src, pt_trg, rho), wu, wv)
+
+
+def polyhedron_sino_par_3d(P, ang_arr, u_arr, v_arr=(0.0,), du=None,
+                           dv=None, n_sub=1, rho=1.0):
+    """
+    Return the parallel-beam sinogram of a convex polyhedron.
+
+    Parameters
+    ----------
+    P : (n_pl, 4) array_like
+        Planes [n, d] with the inside n.x <= d.
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    u_arr : (nu,) array_like
+        Bin centres [length].
+    v_arr : (nv,) array_like, optional
+        Bin centres in z [length]. Default is (0,).
+    du, dv, n_sub, rho : optional
+        As in sphere_sino_par_3d.
+
+    Returns
+    -------
+    sino : (na, nu, nv) ndarray
+        Line integrals [value*length].
+    """
+    ang_arr = np.atleast_1d(np.asarray(ang_arr, dtype=float))
+    u_sub, wu = _sub_bins(u_arr, du, n_sub)
+    v_sub, wv = _sub_bins(np.atleast_1d(v_arr), dv, n_sub)
+    pt_src, pt_trg = _parallel_ends(ang_arr, u_sub, v_sub)
+    return _bin_mean(polyhedron_chords(P, pt_src, pt_trg, rho), wu, wv)
+
+
+def polyhedron_sino_cone_3d(P, ang_arr, u_arr, v_arr, DSO, DSD, du=None,
+                            dv=None, n_sub=1, rho=1.0):
+    """
+    Return the flat-panel cone-beam sinogram of a convex polyhedron.
+
+    Parameters
+    ----------
+    P : (n_pl, 4) array_like
+        Planes [n, d] with the inside n.x <= d.
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    u_arr, v_arr : (nu,), (nv,) array_like
+        Bin centres on the detector [length].
+    DSO, DSD : float
+        Source-to-isocentre and source-to-detector distances [length].
+    du, dv, n_sub, rho : optional
+        As in sphere_sino_par_3d.
+
+    Returns
+    -------
+    sino : (na, nu, nv) ndarray
+        Line integrals [value*length].
+    """
+    ang_arr = np.atleast_1d(np.asarray(ang_arr, dtype=float))
+    u_sub, wu = _sub_bins(u_arr, du, n_sub)
+    v_sub, wv = _sub_bins(np.atleast_1d(v_arr), dv, n_sub)
+    pt_src, pt_trg = _circular_ends(ang_arr, u_sub, v_sub, DSO, DSD)
+    return _bin_mean(polyhedron_chords(P, pt_src, pt_trg, rho), wu, wv)
+
+
+# ----------------------------------------------------------------------------
+# 3-D sinograms: square geometry, (4, nsrc_p, nsrc_z, nu, nv)
+# ----------------------------------------------------------------------------
+def sphere_sino_square(S, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0,
+                       dsrc_p=1.0, dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0,
+                       ssrc_z=0.0, n_sub=1, rho=1.0):
+    """
+    Return the square-geometry sinogram of a sphere.
+
+    Parameters
+    ----------
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv, \
+ssrc_p, ssrc_z :
+        As in vir.proj.rd.rd_fp_square (su, sv in bins).
+    n_sub : int, optional
+        Gauss nodes per bin and axis; 1 (default) samples the centre.
+    rho : float, optional
+        Value inside the sphere. Default is 1.
+
+    Returns
+    -------
+    sino : (4, nsrc_p, nsrc_z, nu, nv) ndarray
+        Line integrals [value*length].
+    """
+    pt_src, pt_trg, wu, wv = _square_ends(nu, nv, nsrc_p, nsrc_z, DSO, DSD,
+                                          du, dv, dsrc_p, dsrc_z, su, sv,
+                                          ssrc_p, ssrc_z, n_sub)
+    return _bin_mean(sphere_chords(S, pt_src, pt_trg, rho), wu, wv)
+
+
+def polyhedron_sino_square(P, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0,
+                           dv=1.0, dsrc_p=1.0, dsrc_z=1.0, su=0.0, sv=0.0,
+                           ssrc_p=0.0, ssrc_z=0.0, n_sub=1, rho=1.0):
+    """
+    Return the square-geometry sinogram of a convex polyhedron.
+
+    Parameters
+    ----------
+    P : (n_pl, 4) array_like
+        Planes [n, d] with the inside n.x <= d.
+    nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv, \
+ssrc_p, ssrc_z, n_sub, rho :
+        As in sphere_sino_square.
+
+    Returns
+    -------
+    sino : (4, nsrc_p, nsrc_z, nu, nv) ndarray
+        Line integrals [value*length].
+    """
+    pt_src, pt_trg, wu, wv = _square_ends(nu, nv, nsrc_p, nsrc_z, DSO, DSD,
+                                          du, dv, dsrc_p, dsrc_z, su, sv,
+                                          ssrc_p, ssrc_z, n_sub)
+    return _bin_mean(polyhedron_chords(P, pt_src, pt_trg, rho), wu, wv)
+
+
+# ----------------------------------------------------------------------------
+# Pixel- and focal-spot-averaged line integrals, general geometry
+# ----------------------------------------------------------------------------
+def sphere_mean_chords(S, pt_src, pt_det, u_hat, v_hat, du, dv,
+                       spot_size=(0.0, 0.0), n_spot=2, n_det=4, rho=1.0):
+    """
+    Return line integrals through a sphere averaged over each detector
+    pixel and over a rectangular focal spot.
+
+    Parameters
+    ----------
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    pt_src : (3,) or (..., 3) array_like
+        Focal-spot centres [length].
+    pt_det : (nu, nv, 3) array_like
+        Pixel centres [length].
+    u_hat, v_hat : (3,) array_like
+        Detector axes; the focal spot extends along the same axes.
+    du, dv : float
+        Pixel size [length].
+    spot_size : (2,) array_like, optional
+        Focal-spot size along u_hat and v_hat [length]. Default is 0.
+    n_spot, n_det : int, optional
+        Gauss nodes per axis over the spot and over a pixel. Default is 2
+        and 4.
+    rho : float, optional
+        Value inside the sphere. Default is 1.
+
+    Returns
+    -------
+    sino : pt_src.shape[:-1] + (nu, nv) ndarray
+        Mean line integrals [value*length].
+    """
+    pt_src = np.atleast_2d(np.asarray(pt_src, dtype=float))
+    pt_det = np.asarray(pt_det, dtype=float)
+    u_hat = np.asarray(u_hat, dtype=float)
+    v_hat = np.asarray(v_hat, dtype=float)
+    src_shape = pt_src.shape[:-1]
+    src_flat = pt_src.reshape(-1, 3)
+    nu, nv, _ = pt_det.shape
+    det_flat = pt_det.reshape(-1, 3)
+
+    g, w = _gauss(n_det)
+    det_off = (du*g[:, None, None]*u_hat
+               + dv*g[None, :, None]*v_hat).reshape(-1, 3)
+    det_w = np.outer(w, w).ravel()
+    g, w = _gauss(n_spot)
+    src_off = (spot_size[0]*g[:, None, None]*u_hat
+               + spot_size[1]*g[None, :, None]*v_hat).reshape(-1, 3)
+    src_w = np.outer(w, w).ravel()
+
+    sino = np.zeros((src_flat.shape[0], nu*nv))
+    for d_off, d_w in zip(det_off, det_w):
+        for s_off, s_w in zip(src_off, src_w):
+            sino += d_w*s_w*sphere_chords(S, (src_flat + s_off)[:, None, :],
+                                          (det_flat + d_off)[None, :, :],
+                                          rho)
+    return sino.reshape(*src_shape, nu, nv)
+
+
+# ----------------------------------------------------------------------------
+# Frustum volumes
+# ----------------------------------------------------------------------------
+def _detector_grid(det_c, u_arr, v_arr, u_hat, v_hat):
+    """Return points det_c + u*u_hat + v*v_hat, (nu, nv, 3)."""
+    det_c = np.asarray(det_c, dtype=float)
+    if det_c.shape != (3,):
+        raise ValueError("det_c must be a single (3,) point")
+    u_arr = np.asarray(u_arr, dtype=float)
+    v_arr = np.asarray(v_arr, dtype=float)
+    return (det_c + u_arr[:, None, None]*np.asarray(u_hat, dtype=float)
+            + v_arr[None, :, None]*np.asarray(v_hat, dtype=float))
+
+
+def _circular_frames(ang_arr, DSO, DSD):
+    """Return source, detector centre, u_hat and v_hat per view, (na, 3)."""
+    c, s = np.cos(ang_arr), np.sin(ang_arr)
+    zero = np.zeros_like(c)
+    pt_src = np.column_stack([DSO*c, DSO*s, zero])
+    det_c = np.column_stack([-(DSD - DSO)*c, -(DSD - DSO)*s, zero])
+    u_hat = np.column_stack([-s, c, zero])
+    v_hat = np.tile([0.0, 0.0, 1.0], (ang_arr.size, 1))
+    return pt_src, det_c, u_hat, v_hat
+
+
+def _plane_facing(pt0, pt1, pt2, pt_in):
+    """Return the plane through three points, oriented so pt_in is inside."""
+    P = plane_from_points(pt0, pt1, pt2)
+    flip = np.sum(P[..., :3]*pt_in, axis=-1) > P[..., 3] + EPS
+    return np.where(np.asarray(flip)[..., None], -P, P)
+
+
+def _hull_volume(V):
+    """Return the volume of the convex hull of points V (0 if flat)."""
+    if len(V) < 4:
+        return 0.0
+    try:
+        return ConvexHull(V).volume
+    except QhullError:
+        return 0.0
+
+
+def sphere_frustum_volume(S, pt_src, det_c, u_bnd_arr, v_bnd_arr, u_hat,
+                          v_hat, rho=1.0, n_quad=8):
+    """
+    Return the volume of a sphere inside each pixel's frustum.
+
+    The frustum has its apex at the point source and is cut off by the
+    detector plane. V_pix is the integral over the pixel of
+    (t_out^3 - t_in^3)/3*cos(psi)/R^2 dA (spherical coordinates about the
+    source), computed with n_quad^2 Gauss nodes per pixel.
+
+    Parameters
+    ----------
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    pt_src : (3,) array_like
+        Source [length].
+    det_c : (3,) array_like
+        Detector centre [length].
+    u_bnd_arr, v_bnd_arr : (nu + 1,), (nv + 1,) array_like
+        Pixel boundaries [length].
+    u_hat, v_hat : (3,) array_like
+        Detector axes.
+    rho : float, optional
+        Value inside the sphere. Default is 1.
+    n_quad : int, optional
+        Gauss nodes per pixel and axis. Default is 8.
+
+    Returns
+    -------
+    vol : (nu, nv) ndarray
+        rho times volume [value*length^3]; sums to rho*4/3*pi*r^3 when the
+        detector covers the sphere.
+    """
+    pt_src = np.asarray(pt_src, dtype=float)
+    det_c = np.asarray(det_c, dtype=float)
+    u_hat = np.asarray(u_hat, dtype=float)
+    v_hat = np.asarray(v_hat, dtype=float)
+    pt_c = np.asarray(S[:3], dtype=float)
+    r = S[3]
+    u_bnd_arr = np.asarray(u_bnd_arr, dtype=float)
+    v_bnd_arr = np.asarray(v_bnd_arr, dtype=float)
+    du_arr = np.diff(u_bnd_arr)
+    dv_arr = np.diff(v_bnd_arr)
+    g, w = _gauss(n_quad)
+    u_q = (0.5*(u_bnd_arr[:-1] + u_bnd_arr[1:]))[:, None] + du_arr[:, None]*g
+    v_q = (0.5*(v_bnd_arr[:-1] + v_bnd_arr[1:]))[:, None] + dv_arr[:, None]*g
+    pt_q = (det_c + u_q[:, None, :, None, None]*u_hat
+            + v_q[None, :, None, :, None]*v_hat)        # (nu, nv, k, k, 3)
+    r_vec = pt_q - pt_src
+    R = np.linalg.norm(r_vec, axis=-1)
+    r_hat = r_vec/R[..., None]
+    n_det = np.cross(u_hat, v_hat)
+    n_det /= np.linalg.norm(n_det)
+    cos_psi = np.abs(r_hat @ n_det)
+    w_c = pt_c - pt_src
+    t_c = r_hat @ w_c
+    h2 = r*r - (np.sum(w_c*w_c) - t_c*t_c)
+    h = np.sqrt(np.clip(h2, 0, None))
+    t_in = np.clip(t_c - h, 0, R)
+    t_out = np.clip(t_c + h, 0, R)
+    f = (t_out**3 - t_in**3)/3*cos_psi/R**2*(h2 > 0)
+    return (rho*np.einsum('ijkl,k,l->ij', f, w, w)*du_arr[:, None]
+            * dv_arr[None, :])
+
+
+def polyhedron_frustum_volume(P, pt_src, det_c, u_bnd_arr, v_bnd_arr, u_hat,
+                              v_hat):
+    """
+    Return the volume of a convex polyhedron inside each pixel's frustum.
+
+    Parameters
+    ----------
+    P : (n_pl, 4) array_like
+        Planes [n, d] with the inside n.x <= d.
+    pt_src, det_c, u_bnd_arr, v_bnd_arr, u_hat, v_hat :
+        As in sphere_frustum_volume.
+
+    Returns
+    -------
+    vol : (nu, nv) ndarray
+        Volume [length^3].
+    """
+    P = np.asarray(P, dtype=float)
+    pt_src = np.asarray(pt_src, dtype=float)
+    u_hat = np.asarray(u_hat, dtype=float)
+    v_hat = np.asarray(v_hat, dtype=float)
+    nu = len(u_bnd_arr) - 1
+    nv = len(v_bnd_arr) - 1
+
+    pt_grid = _detector_grid(det_c, u_bnd_arr, v_bnd_arr, u_hat, v_hat)
+    u_lo, u_hi = pt_grid[:, 0, :], pt_grid[:, -1, :]
+    v_lo, v_hi = pt_grid[0, :, :], pt_grid[-1, :, :]
+
+    # Orient the frustum planes by the detector axes (a fixed world
+    # reference flips them for rotated views)
+    P_u = _plane_facing(pt_src, u_lo, u_hi, pt_src + u_hat)
+    P_v = _plane_facing(pt_src, v_lo, v_hi, pt_src + v_hat)
+    P_det = _plane_facing(u_lo[0], u_hi[0], u_lo[-1], pt_src)
+
+    planes = np.empty((P.shape[0] + 5, 4))
+    planes[5:] = P
+    planes[4] = P_det
+    vol = np.empty((nu, nv))
+    for iu in range(nu):
+        planes[0] = P_u[iu]
+        planes[1] = -P_u[iu + 1]
+        for iv in range(nv):
+            planes[2] = P_v[iv]
+            planes[3] = -P_v[iv + 1]
+            vol[iu, iv] = _hull_volume(polyhedron_vertices(planes))
+    return vol
+
+
+def sphere_volume_cone_3d(S, ang_arr, u_bnd_arr, v_bnd_arr, DSO, DSD,
+                          rho=1.0, n_quad=8):
+    """
+    Return the sphere volume in each pixel frustum of a cone-beam scan.
+
+    Parameters
+    ----------
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    u_bnd_arr, v_bnd_arr : (nu + 1,), (nv + 1,) array_like
+        Pixel boundaries [length].
+    DSO, DSD : float
+        Source-to-isocentre and source-to-detector distances [length].
+    rho, n_quad : optional
+        As in sphere_frustum_volume.
+
+    Returns
+    -------
+    vol : (na, nu, nv) ndarray
+        rho times volume [value*length^3].
+    """
+    ang_arr = np.atleast_1d(np.asarray(ang_arr, dtype=float))
+    frames = _circular_frames(ang_arr, DSO, DSD)
+    return np.stack([sphere_frustum_volume(S, pt_src, det_c, u_bnd_arr,
+                                           v_bnd_arr, u_hat, v_hat, rho,
+                                           n_quad)
+                     for pt_src, det_c, u_hat, v_hat in zip(*frames)])
+
+
+def polyhedron_volume_cone_3d(P, ang_arr, u_bnd_arr, v_bnd_arr, DSO, DSD):
+    """
+    Return the polyhedron volume in each pixel frustum of a cone-beam scan.
+
+    Parameters
+    ----------
+    P : (n_pl, 4) array_like
+        Planes [n, d] with the inside n.x <= d.
+    ang_arr, u_bnd_arr, v_bnd_arr, DSO, DSD :
+        As in sphere_volume_cone_3d.
+
+    Returns
+    -------
+    vol : (na, nu, nv) ndarray
+        Volume [length^3].
+    """
+    ang_arr = np.atleast_1d(np.asarray(ang_arr, dtype=float))
+    frames = _circular_frames(ang_arr, DSO, DSD)
+    return np.stack([polyhedron_frustum_volume(P, pt_src, det_c, u_bnd_arr,
+                                               v_bnd_arr, u_hat, v_hat)
+                     for pt_src, det_c, u_hat, v_hat in zip(*frames)])
+
+
+def sphere_clip_volume(P, S, dirs, weights):
+    """
+    Return the volume of a sphere inside a convex region.
+
+    Integrates radially from the sphere centre over quadrature directions
+    on the unit sphere (e.g. Lebedev). Directions lying exactly in a plane
+    through the centre get half weight, so symmetric cases (a plane
+    through the centre) are not biased. Converges slowly where planes cut
+    the sphere; for pixel frustums sphere_frustum_volume is better.
+
+    Parameters
+    ----------
+    P : (n_pl, 4) array_like
+        Planes [n, d] with the inside n.x <= d.
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    dirs : (n_q, 3) array_like
+        Unit quadrature directions.
+    weights : (n_q,) array_like
+        Quadrature weights summing to 4*pi.
+
+    Returns
+    -------
+    vol : float
+        Volume [length^3].
+    """
+    P = np.asarray(P, dtype=float)
+    pt_c = np.asarray(S[:3], dtype=float)
+    A = np.asarray(dirs) @ P[:, :3].T                    # (n_q, n_pl)
+    b = P[:, 3] - P[:, :3] @ pt_c                         # (n_pl,)
+    tol = 1e-12
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = b[None, :]/A
+    r_max = np.min(np.where(A > tol, t, np.inf), axis=1, initial=np.inf)
+    r_min = np.max(np.where(A < -tol, t, -np.inf), axis=1, initial=-np.inf)
+    par = np.abs(A) <= tol
+    w_par = np.prod(np.where(par & (np.abs(b) <= tol), 0.5,
+                             np.where(par & (b < 0), 0.0, 1.0)), axis=1)
+    r_min = np.maximum(r_min, 0.0)
+    r_max = np.minimum(r_max, S[3])
+    contrib = np.where(r_max > r_min, r_max**3 - r_min**3, 0.0)
+    return float(np.sum(np.asarray(weights)*w_par*contrib)/3.0)

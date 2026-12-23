@@ -1,8 +1,60 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
-Created on Thu Nov 19 22:27:39 2020
+vir: geometry, scan geometry, projectors, reconstruction, and sinogram and
+image analysis for tomographic imaging.
 
-@author: vargasp
+vir computes on arrays in memory; it never reads or writes files and never
+plots (vt does both).
+
+Calling
+-------
+    vir.rebin(...)                       core functions, at the top level
+    vir.analytic_geom.points_from_grid   flat modules
+    vir.proj.dd.dd_fp_par_2d             modules inside a folder
+
+A plain ``import vir`` is enough for all three: modules and folders load
+the first time they are used, so ``import vir`` itself stays fast and
+needs only numpy.
+
+Modules
+-------
+core            array utilities, sampling and polyfit2d (exported at
+                the top level)
+analytic_geom   analytic shapes: intersections, solid angles, etendue
+coords          Cartesian, polar and spherical coordinates
+affine          affine transformations and resampling
+acq             scan geometry: Grid, Detector, Scan, ray end points
+proj/           projectors: rd, pd, dd, shared primitives pf, and
+                analytic sinograms
+recon/          reconstruction: filtration, FBP and FDK, SIRT
+sino/           sinogram processing: rotation centre and wobble,
+                misalignment calibration, helical resampling
+phantoms        voxelised circles and spheres, sphere tables
+image/          image analysis: masks, PSF, resolution (FWHM, MTF), polar
+                resampling, ring removal
+
+Renamed modules, functions and arguments, and behaviour changes, are listed
+in MIGRATION.md next to this file.
 """
-from .core.core_funcs import *
+
+import importlib
+
+from vir.core import (as_vector, boundspace, censpace, polyfit2d, rebin,
+                      sample_circle, sample_sphere)
+
+_MODULES = ("core", "analytic_geom", "coords", "affine", "acq", "proj",
+            "recon", "sino", "image", "phantoms")
+
+__all__ = ["as_vector", "rebin", "censpace", "boundspace", "sample_circle",
+           "sample_sphere", "polyfit2d", *_MODULES]
+
+
+def __getattr__(name):
+    """Load a vir module or folder the first time it is used."""
+    if name in _MODULES:
+        return importlib.import_module(f"vir.{name}")
+    raise AttributeError(f"module 'vir' has no attribute {name!r}")
+
+
+def __dir__():
+    """List the core functions and the modules, loaded or not."""
+    return sorted(set(globals()) | set(_MODULES))

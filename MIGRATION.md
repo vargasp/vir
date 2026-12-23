@@ -1,0 +1,104 @@
+# Migration notes for the 2026 reset
+
+The 2026 reset reorganised the four packages in `src/` (vir, vt, vos and
+xcompy): consistent names, one style, numpy-style docstrings, no
+scikit-image, and bug fixes. Breaking changes were allowed, and no
+compatibility aliases are kept, so old code needs updating. Each package
+has its own notes, with old and new names and, most important, the
+**behaviour changes** that alter results without raising an error:
+
+- [`src/vir/MIGRATION.md`](src/vir/MIGRATION.md): start with its list of
+  the changes most likely to affect your results
+- [`src/vt/MIGRATION.md`](src/vt/MIGRATION.md): plotting and image files
+- [`src/vos/MIGRATION.md`](src/vos/MIGRATION.md): OS-agnostic paths
+- [`src/xcompy/MIGRATION.md`](src/xcompy/MIGRATION.md): attenuation,
+  spectra, beam hardening and line integrals (now keV everywhere)
+
+## Updating old code
+
+1. Install the packages (see the README) and run your script; old names
+   fail with `AttributeError`, `ImportError` or `ModuleNotFoundError`.
+2. Look the old module up in the table below, then the old name in that
+   package's notes.
+3. Read the behaviour changes for every module you use, even where the
+   code runs: the sinogram axis order, `[ix, iy]` image indexing, radians
+   and several bug fixes change numbers silently.
+
+## Where each old vir file went
+
+The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
+`xcompy.py`); their notes cover them. The old vir was a folder:
+
+| Old file (in the old `vir/`) | New home |
+|---|---|
+| `__init__.py` | `vir` |
+| `affine_transforms.py` | `vir.affine` |
+| `analytic_geom.py` | `vir.analytic_geom` |
+| `blur.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `core/__init__.py` | `vir` |
+| `core/core_funcs.py` | `vir.core`, `vir.coords`, `vir.acq`, `vir.image.masks` |
+| `deprecated/__init__.py` | `vir/deprecated/__init__.py` (archived) |
+| `deprecated/proj.py` | `vir/deprecated/proj.py` (archived) |
+| `deprecated/proj_ctype.py` | `vir/deprecated/proj_ctype.py` (archived) |
+| `deprecated/proj_cuda.py` | `vir/deprecated/proj_cuda.py` (archived) |
+| `deprecated/proj_mp.py` | `vir/deprecated/proj_mp.py` (archived) |
+| `deprecated/proj_numba.py` | `vir/deprecated/proj_numba.py` (archived) |
+| `deprecated/projection_c (vargasp@uchicago.edu).c` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `deprecated/projection_c.c` | `vir/deprecated/projection_c.c` (archived) |
+| `dering.py` | `vir.image.dering` |
+| `dering/0031-9155_54_12_018.pdf` | `docs/0031-9155_54_12_018.pdf` |
+| `filtration.py` | `vir.recon.filtration` |
+| `fwhm.py` | `vir.image.resolution` |
+| `images.py` | `vt.ticks`; the rest to `scripts/archive/wobble_views.py` |
+| `intersection_sino.py` | `vir.proj.analytic_sino`; voxelised shapes to `vir.phantoms` |
+| `iter/siddons.c` | `vir/deprecated/siddons.c` (archived) |
+| `iter/siddons.h` | `vir/deprecated/siddons.h` (archived) |
+| `iter/sirt_dd.py` | `vir.recon.sirt` |
+| `iter/sirt_numba.py` | `vir.recon.sirt` |
+| `mpct.py` | `vir/deprecated/mpct.py` (archived) |
+| `phantoms.py` | `vir.phantoms`; Derenzo phantom to `moved_out/derenzo/` |
+| `processing/Example_Scripts/spectrums_examples.py` | `scripts/spectrum_example.py` |
+| `processing/P1_p8.pdf` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `processing/P2_p8.pdf` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `processing/P3_p8.pdf` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `processing/SIRT/sirt.py` | `moved_out/pyramid/sirt.py` |
+| `processing/SIRT/sirt_test_lets.py` | `moved_out/pyramid/sirt_test_lets.py` |
+| `processing/beamhard.py` | `xcompy.beamhard` |
+| `processing/filt2.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `processing/geom.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `processing/image_analysis.py` | `vir.image.resolution`, `vir.image.masks`, `vir.image.polar`, `vir.polyfit2d` |
+| `processing/plot_helical_sampling.py` | `scripts/plot_helical_sampling.py` |
+| `processing/proj2.py` | `vir/deprecated/proj2.py` (archived); fan-beam backprojectors to `vir.recon.fbp` |
+| `processing/reconstruction.py` | `vir.recon.fbp` |
+| `processing/rot_img.py` | `scripts/archive/rot_img.py` |
+| `processing/sino_tools.py` | `xcompy.line_ints`; view and column arrays to `vir.acq` |
+| `processing/spectrums.py` | `xcompy.spectrum` |
+| `processing/sphere_test.py` | `scripts/archive/sphere_test.py` |
+| `processing/transformation.py` | `vir.image.polar` |
+| `processing/vir_vert.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `proj/__init__.py` | `vir.proj` |
+| `proj/analytic_sino.py` | `vir.proj.analytic_sino` |
+| `proj/dd.py` | `vir.proj.dd` |
+| `proj/pd.py` | `vir.proj.pd` |
+| `proj/pf.py` | `vir.proj.pf` |
+| `proj/rd.py` | `vir.proj.rd` |
+| `proj1.py` | `vir/deprecated/proj1.py` (archived) |
+| `proj_geom.py` | `vir.acq` |
+| `psf.py` | `vir.image.psf` |
+| `rot_cal.py` | `vir.sino.rotation` |
+| `sino_calibration.py` | `vir.sino.calibration` |
+| `sinogram.py` | `vir.sino.rotation`; TIFF reading to `vt.files` |
+| `test_vos.py` | `tests/vos/test_paths.py` |
+| `trajectory.py` | `vir.sino.helical` |
+| `tv.py` | `scripts/archive/tv.py` |
+
+Files outside the packages:
+
+- `scripts/`: runnable example scripts; `scripts/archive/` keeps old
+  scratch scripts that need removed modules (see `scripts/README.md`).
+- `moved_out/`: project-specific code that left the library, one folder
+  per project (`pyramid/`, `derenzo/`). Move each into its project.
+- `docs/`: reference papers.
+- `verify/`: the scripts that compared the new code with the old code
+  during the reset. They need the old sources and can be deleted once you
+  are happy with the reset.

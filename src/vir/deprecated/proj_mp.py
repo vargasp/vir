@@ -1,4 +1,10 @@
 # -*- coding: utf-8 -*-
+#
+# ARCHIVED in the 2026 reset: kept for reference, not maintained or tested,
+# and not imported by vir.
+# Multiprocessing projector, superseded by vir.proj. Needs
+# projection.so and the removed vir.sys_mat.siddon module.
+#
 """
 Created on Wed Dec 17 11:09:05 2025
 
@@ -7,22 +13,23 @@ Created on Wed Dec 17 11:09:05 2025
 
 import multiprocessing as mp
 import ctypes
+from pathlib import Path
 import itertools
 
 import numpy as np
 
 
 import vir.analytic_geom as ag
-import vir.mpct as mpct
+import vir.deprecated.mpct as mpct
 import vir.sys_mat.siddon as sd
 
 try:
-    proj_so = ctypes.CDLL(__file__.rsplit("/",1)[0] + "/projection.so")
+    proj_so = ctypes.CDLL(str(Path(__file__).with_name("projection.so")))
     #print("Linux/Mac C code compiled and loaded")
  
 except:
     try:
-        proj_so = ctypes.CDLL(__file__.rsplit("\\",1)[0] + "\\projection.dll")
+        proj_so = ctypes.CDLL(str(Path(__file__).with_name("projection.dll")))
         #print("PC C code compiled and loaded")
     except:
         print("Warning. Projection shared object libray not present.")

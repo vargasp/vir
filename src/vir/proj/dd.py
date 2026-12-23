@@ -1,26 +1,55 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
 Distance-driven projectors.
 
-Per view the image is swept along the "driving" axis (x if |sin| >= |cos|,
-else y), one row of the orthogonal axis at a time.  Pixel boundaries of the
-row are projected onto the detector and merged with the detector bin
-boundaries (O(n_drv + nu) per row).  The path-length weight |r|/|r_orth| is
-evaluated per detector bin from the actual ray direction and applied
-outside the sweep, so the sweep itself is pure geometry.
+For each view the image is swept along its driving axis (x if
+|sin| >= |cos|, else y), one row of the orthogonal axis at a time. The
+row's pixel boundaries are projected onto the detector and merged with the
+bin boundaries, O(n_drv + nu) per row. The path-length weight
+|r|/|r_orth| is computed per bin from the actual ray direction and
+applied outside the sweep, so the sweep itself is pure geometry.
 
-Memory layout: rows along the driving axis are contiguous
-    x-driven rows: img_xrow[iy, ix]      (3D: [iy, iz, ix])
-    y-driven rows: img_yrow[ix, iy]      (3D: [ix, iz, iy])
+Geometries: 2-D parallel and fan beam, 3-D circular cone beam, and the
+translational square geometry of vir.proj.rd.
 
-See vir.sys_mat.pf for geometry, scaling and naming conventions.
+Variables
+---------
+Stems and affixes follow the package variable library and vir.proj.pf.
+Symbols used only here:
 
-@author: pvargas21
+    img_xrow          (ny, nx) or (ny, nz, nx)   image with x rows
+                                                 contiguous
+    img_yrow          (nx, ny) or (nx, nz, ny)   image with y rows
+                                                 contiguous
+    x_drv             bool      x is the driving axis for this view
+    n_drv, n_orth     int       voxels along the driving and orthogonal
+                                axis
+    u_row             (n_drv + 1,)  projected boundaries of one row
+    mag_row           (n_drv,)  magnification of each voxel of a row
+    upsample          int       voxels per voxel edge for the cone-beam
+                                projection (1 = none)
+    nsrc_p, nsrc_z, dsrc_p, dsrc_z, ssrc_p, ssrc_z
+                                source grid of the square geometry, as in
+                                vir.proj.rd
+
+Conventions
+-----------
+As in vir.proj.pf. dd returns bin-averaged line integrals; its back
+projection is the exact adjoint of its forward projection.
+
+Square geometry: as in vir.proj.rd, sinograms (4, nsrc_p, nsrc_z, nu,
+nv). Internally the kernels use (nsrc_p, nsrc_z, nv, nu, 4), which lets
+one sweep fill all four sides; the public functions transpose. In each
+side's frame the orthogonal slabs are parallel to the detector, so one
+magnification per slab is exact. Side k reads (n_o = n_orth,
+n_d = n_drv, with nx = ny):
+
+    0: img_yrow[io, iz, ip]               1: img_xrow[io, iz, n_d-1-ip]
+    2: img_yrow[n_o-1-io, iz, n_d-1-ip]   3: img_xrow[n_o-1-io, iz, ip]
 """
 
 import numpy as np
-import vir.proj.pf as pf
+
+from vir.proj import pf
 from vir.proj.pf import njit, prange
 
 
@@ -29,8 +58,10 @@ from vir.proj.pf import njit, prange
 # ----------------------------------------------------------------------------
 @njit(fastmath=True, inline='always', cache=True)
 def _sweep_1d(row, u_row, u_bnd_arr, det_vec, bp):
-    """row[n_drv] <-> det_vec[nu]; u_row (n_drv+1) and u_bnd_arr (nu+1)
-    are both increasing."""
+    """
+    Merge one row with the detector: row (n_drv,) <-> det_vec (nu,).
+    u_row (n_drv + 1,) and u_bnd_arr (nu + 1,) are both increasing.
+    """
     n_drv = row.size
     nu = u_bnd_arr.size - 1
     # Skip straight to the first overlapping pair
@@ -54,14 +85,16 @@ def _sweep_1d(row, u_row, u_bnd_arr, det_vec, bp):
 @njit(fastmath=True, inline='always', cache=True)
 def _sweep_cone(row, u_row, mag_row, z_l, z_r, u_bnd_arr, v_bnd_arr,
                 det_vu, bp):
-    """As _sweep_1d, with each voxel's v extent [mag*z_l, mag*z_r] using its
-    own magnification.  det_vu has shape (nv, nu)."""
+    """
+    As _sweep_1d, with each voxel spanning [mag*z_l, mag*z_r] in v at its
+    own magnification. det_vu has shape (nv, nu).
+    """
     n_drv = row.size
     nu = u_bnd_arr.size - 1
     ip = max(np.searchsorted(u_row, u_bnd_arr[0], side='right') - 1, 0)
     iu = max(np.searchsorted(u_bnd_arr, u_row[0], side='right') - 1, 0)
 
-    ip_v = -1                   # voxel for which the v range is cached
+    ip_v = -1                   # voxel whose v range is cached
     v_l = np.float32(0.0)
     v_r = np.float32(0.0)
     iv0 = 0
@@ -77,7 +110,8 @@ def _sweep_cone(row, u_row, mag_row, z_l, z_r, u_bnd_arr, v_bnd_arr,
                 iv0, iv1 = pf.bin_range(v_bnd_arr, v_l, v_r)
                 ip_v = ip
             for iv in range(iv0, iv1):
-                w = ov_u*pf.overlap(v_l, v_r, v_bnd_arr[iv], v_bnd_arr[iv + 1])
+                w = ov_u*pf.overlap(v_l, v_r, v_bnd_arr[iv],
+                                    v_bnd_arr[iv + 1])
                 if bp:
                     row[ip] += det_vu[iv, iu]*w
                 else:
@@ -93,8 +127,11 @@ def _sweep_cone(row, u_row, mag_row, z_l, z_r, u_bnd_arr, v_bnd_arr,
 # ----------------------------------------------------------------------------
 @njit(fastmath=True, inline='always', cache=True)
 def _view_geom(cos_ang, sin_ang, x_bnd_arr, y_bnd_arr, x_arr, y_arr, x_drv):
-    """Rotated coordinates of driving-axis boundaries and orthogonal-axis
-    centres:  p = p_drv_bnd[k] + p_orth[io],  o = o_drv_bnd[k] + o_orth[io]."""
+    """
+    Return rotated coordinates of the driving-axis boundaries and the
+    orthogonal-axis centres: p = p_drv_bnd[k] + p_orth[io] and
+    o = o_drv_bnd[k] + o_orth[io].
+    """
     if x_drv:
         return (-sin_ang*x_bnd_arr, cos_ang*y_arr,
                 cos_ang*x_bnd_arr, sin_ang*y_arr)
@@ -105,6 +142,7 @@ def _view_geom(cos_ang, sin_ang, x_bnd_arr, y_bnd_arr, x_arr, y_arr, x_drv):
 @njit(fastmath=True, inline='always', cache=True)
 def _project_row(u_row, p_drv_bnd_arr, p_orth, o_drv_bnd_arr, o_orth,
                  DSO, DSD, fan):
+    """Fill u_row with the detector u of one row's boundaries."""
     for k in range(p_drv_bnd_arr.size):
         if fan:
             u_row[k] = pf.proj_fan(p_drv_bnd_arr[k] + p_orth,
@@ -114,12 +152,12 @@ def _project_row(u_row, p_drv_bnd_arr, p_orth, o_drv_bnd_arr, o_orth,
 
 
 # ----------------------------------------------------------------------------
-# 2D parallel / fan
+# 2-D parallel and fan beam
 # ----------------------------------------------------------------------------
 @njit(fastmath=True, cache=True)
-def dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
-            fan, bp):
-    """fp: sino += A img.  bp: img_xrow/img_yrow += A^T sino.  (in place)"""
+def _dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
+             fan, bp):
+    """fp: sino += A img. bp: img_xrow, img_yrow += A^T sino (in place)."""
     ny, nx = img_xrow.shape
     na, nu = sino.shape
 
@@ -142,9 +180,10 @@ def dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
         img_rows = img_xrow if x_drv else img_yrow
         n_orth, n_drv = img_rows.shape
 
-        p_drv_bnd_arr, p_orth_arr, o_drv_bnd_arr, o_orth_arr = \
-            _view_geom(cos_ang, sin_ang, x_bnd_arr, y_bnd_arr, x_arr, y_arr, x_drv)
-        w_arr = pf.dd_weight_arr(cos_ang, sin_ang, u_arr, v_arr, DSD, fan, x_drv)
+        p_drv_bnd_arr, p_orth_arr, o_drv_bnd_arr, o_orth_arr = _view_geom(
+            cos_ang, sin_ang, x_bnd_arr, y_bnd_arr, x_arr, y_arr, x_drv)
+        w_arr = pf.dd_weight_arr(cos_ang, sin_ang, u_arr, v_arr, DSD, fan,
+                                 x_drv)
 
         for iu in range(nu):
             det_vec[iu] = sino[ia, iu]*w_arr[iu, 0]*scl if bp else 0.0
@@ -154,7 +193,7 @@ def dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
             _project_row(u_row, p_drv_bnd_arr, p_orth_arr[io],
                          o_drv_bnd_arr, o_orth_arr[io], DSO, DSD, fan)
             row = img_rows[io]
-            if u_row[n_drv] < u_row[0]:          # make boundaries increasing
+            if u_row[n_drv] < u_row[0]:          # make boundaries increase
                 u_row = u_row[::-1]
                 row = row[::-1]
             _sweep_1d(row, u_row, u_bnd_arr, det_vec, bp)
@@ -165,31 +204,36 @@ def dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
 
 
 def _rows_2d(img):
+    """Return img with x rows contiguous, and with y rows contiguous."""
     return np.ascontiguousarray(img.T), np.ascontiguousarray(img)
 
 
 def _fp_2d(img, ang_arr, nu, DSO, DSD, du, su, d_pix, fan):
-    img, ang_arr, du, su, d_pix = \
-        pf.as_float32(img, ang_arr, du, su, d_pix)
+    """Convert inputs and run the 2-D forward kernel."""
+    img, ang_arr, du, su, d_pix = pf.as_float32(img, ang_arr, du, su,
+                                                d_pix)
     DSO, DSD = np.float64(DSO), np.float64(DSD)
     if fan:
         pf.check_fov(img.shape, d_pix, DSO)
     img_xrow, img_yrow = _rows_2d(img)
     sino = np.zeros((ang_arr.size, nu), dtype=np.float32)
-    dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix, fan, False)
+    _dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
+             fan, False)
     return sino
 
 
 def _bp_2d(sino, ang_arr, img_shape, DSO, DSD, du, su, d_pix, fan, norm):
-    sino, ang_arr, du, su, d_pix = \
-        pf.as_float32(sino, ang_arr, du, su, d_pix)
+    """Convert inputs and run the 2-D back-projection kernel."""
+    sino, ang_arr, du, su, d_pix = pf.as_float32(sino, ang_arr, du, su,
+                                                 d_pix)
     DSO, DSD = np.float64(DSO), np.float64(DSD)
     if fan:
         pf.check_fov(img_shape, d_pix, DSO)
     nx, ny = img_shape
     img_xrow = np.zeros((ny, nx), dtype=np.float32)
     img_yrow = np.zeros((nx, ny), dtype=np.float32)
-    dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix, fan, True)
+    _dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
+             fan, True)
     img = img_xrow.T + img_yrow
     if norm:
         img *= pf.bp_norm(ang_arr.size, d_pix, du)
@@ -197,28 +241,118 @@ def _bp_2d(sino, ang_arr, img_shape, DSO, DSD, du, su, d_pix, fan, norm):
 
 
 def dd_fp_par_2d(img, ang_arr, nu, du=1.0, su=0.0, d_pix=1.0):
+    """
+    Return the distance-driven parallel-beam projection of an image.
+
+    Parameters
+    ----------
+    img : (nx, ny) array_like
+        Image, centred on the origin.
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    nu : int
+        Number of detector bins.
+    du : float, optional
+        Bin size [length]. Default is 1.
+    su : float, optional
+        Detector shift [bins]. Default is 0.
+    d_pix : float, optional
+        Voxel size [length]. Default is 1.
+
+    Returns
+    -------
+    sino : (na, nu) ndarray
+        Bin-averaged line integrals (float32).
+    """
     return _fp_2d(img, ang_arr, nu, 1.0, 1.0, du, su, d_pix, False)
 
 
-def dd_bp_par_2d(sino, ang_arr, img_shape, du=1.0, su=0.0, d_pix=1.0, norm=True):
-    return _bp_2d(sino, ang_arr, img_shape, 1.0, 1.0, du, su, d_pix, False, norm)
+def dd_bp_par_2d(sino, ang_arr, img_shape, du=1.0, su=0.0, d_pix=1.0,
+                 norm=True):
+    """
+    Return the distance-driven parallel-beam back projection.
+
+    Parameters
+    ----------
+    sino : (na, nu) array_like
+        Sinogram.
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    img_shape : (nx, ny) tuple of int
+        Image shape.
+    du, su, d_pix : optional
+        As in dd_fp_par_2d.
+    norm : bool, optional
+        Scale by pf.bp_norm (True, default) or return the bare adjoint.
+
+    Returns
+    -------
+    img : (nx, ny) ndarray
+        Back projection (float32).
+    """
+    return _bp_2d(sino, ang_arr, img_shape, 1.0, 1.0, du, su, d_pix, False,
+                  norm)
 
 
 def dd_fp_fan_2d(img, ang_arr, nu, DSO, DSD, du=1.0, su=0.0, d_pix=1.0):
+    """
+    Return the distance-driven flat-detector fan-beam projection.
+
+    Parameters
+    ----------
+    img : (nx, ny) array_like
+        Image, centred on the origin.
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    nu : int
+        Number of detector bins.
+    DSO, DSD : float
+        Source-to-isocentre and source-to-detector distances [length].
+    du, su, d_pix : optional
+        As in dd_fp_par_2d.
+
+    Returns
+    -------
+    sino : (na, nu) ndarray
+        Bin-averaged line integrals (float32).
+    """
     return _fp_2d(img, ang_arr, nu, DSO, DSD, du, su, d_pix, True)
 
 
 def dd_bp_fan_2d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, su=0.0,
                  d_pix=1.0, norm=True):
-    return _bp_2d(sino, ang_arr, img_shape, DSO, DSD, du, su, d_pix, True, norm)
+    """
+    Return the distance-driven fan-beam back projection.
+
+    Parameters
+    ----------
+    sino : (na, nu) array_like
+        Sinogram.
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    img_shape : (nx, ny) tuple of int
+        Image shape.
+    DSO, DSD : float
+        Source-to-isocentre and source-to-detector distances [length].
+    du, su, d_pix, norm : optional
+        As in dd_bp_par_2d.
+
+    Returns
+    -------
+    img : (nx, ny) ndarray
+        Back projection (float32).
+    """
+    return _bp_2d(sino, ang_arr, img_shape, DSO, DSD, du, su, d_pix, True,
+                  norm)
 
 
 # ----------------------------------------------------------------------------
-# 3D circular cone beam
+# 3-D circular cone beam
 # ----------------------------------------------------------------------------
 @njit(fastmath=True, cache=True)
-def dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su, sv,
-                 d_pix, bp):
+def _dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su,
+                  sv, d_pix, bp):
+    """fp: sino += A img. bp: img_xrow, img_yrow += A^T sino (in place)."""
     ny, nz, nx = img_xrow.shape
     na, nu, nv = sino.shape
 
@@ -231,8 +365,8 @@ def dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su, sv,
     v_bnd_arr = pf.det_boundspace(nv, dv, sv)
     u_arr = pf.det_censpace(nu, du, su)
     v_arr = pf.det_censpace(nv, dv, sv)
-    v_lo = v_bnd_arr[0]
-    v_hi = v_bnd_arr[nv]
+    v_min = v_bnd_arr[0]
+    v_max = v_bnd_arr[nv]
     scl = d_pix/(du*dv)
 
     n_max = max(nx, ny)
@@ -247,13 +381,17 @@ def dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su, sv,
         img_rows = img_xrow if x_drv else img_yrow
         n_orth, _, n_drv = img_rows.shape
 
-        p_drv_bnd_arr, p_orth_arr, o_drv_bnd_arr, o_orth_arr = \
-            _view_geom(cos_ang, sin_ang, x_bnd_arr, y_bnd_arr, x_arr, y_arr, x_drv)
-        w_arr = pf.dd_weight_arr(cos_ang, sin_ang, u_arr, v_arr, DSD, True, x_drv)
+        p_drv_bnd_arr, p_orth_arr, o_drv_bnd_arr, o_orth_arr = _view_geom(
+            cos_ang, sin_ang, x_bnd_arr, y_bnd_arr, x_arr, y_arr, x_drv)
+        w_arr = pf.dd_weight_arr(cos_ang, sin_ang, u_arr, v_arr, DSD, True,
+                                 x_drv)
 
         for iv in range(nv):
             for iu in range(nu):
-                det_vu[iv, iu] = sino[ia, iu, iv]*w_arr[iu, iv]*scl if bp else 0.0
+                if bp:
+                    det_vu[iv, iu] = sino[ia, iu, iv]*w_arr[iu, iv]*scl
+                else:
+                    det_vu[iv, iu] = 0.0
 
         for io in range(n_orth):
             u_row = u_row_buf[:n_drv + 1]
@@ -261,10 +399,11 @@ def dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su, sv,
             _project_row(u_row, p_drv_bnd_arr, p_orth_arr[io],
                          o_drv_bnd_arr, o_orth_arr[io], DSO, DSD, True)
             for k in range(n_drv):
-                o_c = 0.5*(o_drv_bnd_arr[k] + o_drv_bnd_arr[k + 1]) + o_orth_arr[io]
+                o_c = (0.5*(o_drv_bnd_arr[k] + o_drv_bnd_arr[k + 1])
+                       + o_orth_arr[io])
                 mag_row[k] = DSD/(DSO - o_c)
-            mag_min = mag_row.min()
-            mag_max = mag_row.max()
+            mag_lo = mag_row.min()
+            mag_hi = mag_row.max()
             flip = u_row[n_drv] < u_row[0]
             if flip:
                 u_row = u_row[::-1]
@@ -274,8 +413,8 @@ def dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su, sv,
                 z_l = z_bnd_arr[iz]
                 z_r = z_bnd_arr[iz + 1]
                 # Skip slabs whose whole row misses the detector in v
-                if max(z_r*mag_min, z_r*mag_max) <= v_lo or \
-                   min(z_l*mag_min, z_l*mag_max) >= v_hi:
+                if (max(z_r*mag_lo, z_r*mag_hi) <= v_min
+                        or min(z_l*mag_lo, z_l*mag_hi) >= v_max):
                     continue
                 row = img_rows[io, iz]
                 if flip:
@@ -290,57 +429,107 @@ def dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su, sv,
 
 
 def _rows_3d(img):
+    """Return img as (ny, nz, nx) and (nx, nz, ny), rows contiguous."""
     return (np.ascontiguousarray(img.transpose(1, 2, 0)),
             np.ascontiguousarray(img.transpose(0, 2, 1)))
 
 
 def dd_fp_cone_3d(img, ang_arr, nu, nv, DSO, DSD, du=1.0, dv=1.0, su=0.0,
-                  sv=0.0, d_pix=1.0, sample=1):
-    img, ang_arr, du, dv, su, sv, d_pix = \
-        pf.as_float32(img, ang_arr, du, dv, su, sv, d_pix)
+                  sv=0.0, d_pix=1.0, upsample=1):
+    """
+    Return the distance-driven flat-panel cone-beam projection.
+
+    Parameters
+    ----------
+    img : (nx, ny, nz) array_like
+        Volume, centred on the origin.
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    nu, nv : int
+        Detector bins along u and v.
+    DSO, DSD : float
+        Source-to-isocentre and source-to-detector distances [length].
+    du, dv : float, optional
+        Bin sizes [length]. Default is 1.
+    su, sv : float, optional
+        Detector shifts [bins]. Default is 0.
+    d_pix : float, optional
+        Voxel size [length]. Default is 1.
+    upsample : int, optional
+        Split each voxel into upsample**3 voxels before projecting, which
+        reduces the error of one magnification per voxel. Default is 1.
+
+    Returns
+    -------
+    sino : (na, nu, nv) ndarray
+        Bin-averaged line integrals (float32).
+    """
+    img, ang_arr, du, dv, su, sv, d_pix = pf.as_float32(
+        img, ang_arr, du, dv, su, sv, d_pix)
     DSO, DSD = np.float64(DSO), np.float64(DSD)
-    if sample != 1:
-        img = pf.upsample(img, sample)
-        d_pix = np.float32(d_pix/sample)
     pf.check_fov(img.shape, d_pix, DSO)
+    if upsample != 1:
+        img = pf.upsample(img, upsample)
+        d_pix = np.float32(d_pix/upsample)
     img_xrow, img_yrow = _rows_3d(img)
     sino = np.zeros((ang_arr.size, nu, nv), dtype=np.float32)
-    dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su, sv,
-                 d_pix, False)
+    _dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su,
+                  sv, d_pix, False)
     return sino
 
 
-def dd_bp_cone_3d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, dv=1.0, su=0.0,
-                  sv=0.0, d_pix=1.0, norm=True):
-    sino, ang_arr, du, dv, su, sv, d_pix = \
-        pf.as_float32(sino, ang_arr, du, dv, su, sv, d_pix)
+def dd_bp_cone_3d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, dv=1.0,
+                  su=0.0, sv=0.0, d_pix=1.0, norm=True, upsample=1):
+    """
+    Return the distance-driven cone-beam back projection.
+
+    Parameters
+    ----------
+    sino : (na, nu, nv) array_like
+        Sinogram.
+    ang_arr : (na,) array_like
+        Gantry angles [rad].
+    img_shape : (nx, ny, nz) tuple of int
+        Volume shape.
+    DSO, DSD, du, dv, su, sv, d_pix : optional
+        As in dd_fp_cone_3d.
+    norm : bool, optional
+        Scale by pf.bp_norm (True, default; computed with d_pix) or return
+        the bare adjoint.
+    upsample : int, optional
+        As in dd_fp_cone_3d; with the same value the two are adjoint.
+        Default is 1.
+
+    Returns
+    -------
+    img : (nx, ny, nz) ndarray
+        Back projection (float32).
+    """
+    sino, ang_arr, du, dv, su, sv, d_pix = pf.as_float32(
+        sino, ang_arr, du, dv, su, sv, d_pix)
     DSO, DSD = np.float64(DSO), np.float64(DSD)
     pf.check_fov(img_shape, d_pix, DSO)
-    nx, ny, nz = img_shape
+    nx, ny, nz = (n*upsample for n in img_shape)
     img_xrow = np.zeros((ny, nz, nx), dtype=np.float32)
     img_yrow = np.zeros((nx, nz, ny), dtype=np.float32)
-    dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su, sv,
-                 d_pix, True)
+    _dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su,
+                  sv, np.float32(d_pix/upsample), True)
     img = img_xrow.transpose(2, 0, 1) + img_yrow.transpose(0, 2, 1)
+    if upsample != 1:
+        img = pf.block_sum(img, upsample)
     if norm:
         img *= pf.bp_norm(ang_arr.size, d_pix, du, dv, 3)
     return np.ascontiguousarray(img)
 
 
 # ----------------------------------------------------------------------------
-# Translational "square" geometry (4 sides, sources translated in p and z,
-# detector rigidly attached to its source).  For each side the orthogonal
-# slabs are parallel to the detector, so one magnification per slab is exact.
-# sino layout: [nsrc_p, nsrc_z, nv, nu, 4]
-#
-# Side/channel k reads (no = n_orth, nP = n_drv, both = nx = ny):
-#   0: img_yrow[io,      iz, ip]        1: img_xrow[io,      iz, nP-1-ip]
-#   2: img_yrow[no-1-io, iz, nP-1-ip]   3: img_xrow[no-1-io, iz, ip]
+# Translational square geometry. Kernels use (nsrc_p, nsrc_z, nv, nu, 4).
 # ----------------------------------------------------------------------------
 @njit(fastmath=True, parallel=True, cache=True)
-def dd_fp_translational(sino, img_yrow, img_xrow, p_bnd_arr, o_arr, z_bnd_arr,
-                        u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr,
-                        du, dv, DSO, DSD):
+def _dd_fp_square(sino, img_yrow, img_xrow, p_bnd_arr, o_arr, z_bnd_arr,
+                  u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr, du, dv, DSO,
+                  DSD):
+    """sino += A img for all four sides (unweighted, kernel layout)."""
     n_orth, nz, n_drv = img_yrow.shape
     nsrc_p, nsrc_z, nv, nu, _ = sino.shape
     inv_du = np.float32(1.0)/du
@@ -388,7 +577,8 @@ def dd_fp_translational(sino, img_yrow, img_xrow, p_bnd_arr, o_arr, z_bnd_arr,
                     iu_lo = min(iu_lo, iu_min)
                     iu_hi = max(iu_hi, iu_max)
                     for iu in range(iu_min, iu_max):
-                        ov_u = pf.overlap(p_l, p_r, u_bnd_arr[iu], u_bnd_arr[iu + 1])
+                        ov_u = pf.overlap(p_l, p_r, u_bnd_arr[iu],
+                                          u_bnd_arr[iu + 1])
                         tmp_u[iu, 0] += val0*ov_u
                         tmp_u[iu, 1] += val1*ov_u
                         tmp_u[iu, 2] += val2*ov_u
@@ -403,7 +593,8 @@ def dd_fp_translational(sino, img_yrow, img_xrow, p_bnd_arr, o_arr, z_bnd_arr,
                         continue
                     sino_blk = sino[i_sp, i_sz]
                     for iv in range(iv_min, iv_max):
-                        ov_v = pf.overlap(vz_l, vz_r, v_bnd_arr[iv], v_bnd_arr[iv + 1])
+                        ov_v = pf.overlap(vz_l, vz_r, v_bnd_arr[iv],
+                                          v_bnd_arr[iv + 1])
                         if ov_v <= 0.0:
                             continue
                         for iu in range(iu_lo, iu_hi):
@@ -412,9 +603,10 @@ def dd_fp_translational(sino, img_yrow, img_xrow, p_bnd_arr, o_arr, z_bnd_arr,
 
 
 @njit(fastmath=True, parallel=True, cache=True)
-def dd_bp_translational(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
-                        u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr,
-                        du, dv, DSO, DSD):
+def _dd_bp_square(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
+                  u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr, du, dv, DSO,
+                  DSD):
+    """img += A^T sino for all four sides (exact adjoint of _dd_fp_square)."""
     n_orth, nz, n_drv = img_yrow.shape
     nsrc_p, nsrc_z, nv, nu, _ = sino.shape
     inv_du = np.float32(1.0)/du
@@ -423,8 +615,8 @@ def dd_bp_translational(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
     v0 = v_bnd_arr[0]
     mag_arr = DSD/(DSO - o_arr)
 
-    # Slab io writes rows io and n_orth-1-io.  Give each thread a mirrored
-    # *pair* of slabs so no two threads write the same row.
+    # Slab io writes rows io and n_orth-1-io. Give each thread a mirrored
+    # pair of slabs so no two threads write the same row.
     for i_pair in prange((n_orth + 1)//2):
         tmp_v = np.zeros((nu, 4), dtype=np.float32)
         for k_pair in range(2):
@@ -451,9 +643,11 @@ def dd_bp_translational(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
                         vz_l = vz_l_arr[i_sz]
                         vz_r = vz_r_arr[i_sz]
                         iv_min = max(0, int(np.floor((vz_l - v0)*inv_dv)))
-                        iv_max = min(nv, int(np.floor((vz_r - v0)*inv_dv)) + 1)
+                        iv_max = min(nv,
+                                     int(np.floor((vz_r - v0)*inv_dv)) + 1)
                         for iv in range(iv_min, iv_max):
-                            ov_v = pf.overlap(vz_l, vz_r, v_bnd_arr[iv], v_bnd_arr[iv + 1])
+                            ov_v = pf.overlap(vz_l, vz_r, v_bnd_arr[iv],
+                                              v_bnd_arr[iv + 1])
                             if ov_v <= 0.0:
                                 continue
                             sino_blk = sino[i_sp, i_sz, iv]
@@ -465,7 +659,8 @@ def dd_bp_translational(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
                         p_l = prj_p_bnd_arr[ip] - prj_src_p
                         p_r = prj_p_bnd_arr[ip + 1] - prj_src_p
                         iu_min = max(0, int(np.floor((p_l - u0)*inv_du)))
-                        iu_max = min(nu, int(np.floor((p_r - u0)*inv_du)) + 1)
+                        iu_max = min(nu,
+                                     int(np.floor((p_r - u0)*inv_du)) + 1)
                         if iu_min >= iu_max:
                             continue
                         acc0 = np.float32(0.0)
@@ -473,7 +668,8 @@ def dd_bp_translational(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
                         acc2 = np.float32(0.0)
                         acc3 = np.float32(0.0)
                         for iu in range(iu_min, iu_max):
-                            ov_u = pf.overlap(p_l, p_r, u_bnd_arr[iu], u_bnd_arr[iu + 1])
+                            ov_u = pf.overlap(p_l, p_r, u_bnd_arr[iu],
+                                              u_bnd_arr[iu + 1])
                             acc0 += tmp_v[iu, 0]*ov_u
                             acc1 += tmp_v[iu, 1]*ov_u
                             acc2 += tmp_v[iu, 2]*ov_u
@@ -486,500 +682,130 @@ def dd_bp_translational(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
 
 def _square_grids(n, nz, nu, nv, nsrc_p, nsrc_z, du, dv, dsrc_p, dsrc_z,
                   su, sv, ssrc_p, ssrc_z, DSD, d_pix):
+    """Return the kernel grids and the per-bin weight, (nv, nu, 1)."""
     p_bnd_arr = pf.boundspace(n, d_pix)
-    o_arr = pf.censpace(n, d_pix)               # slab centres (was boundaries)
+    o_arr = pf.censpace(n, d_pix)               # slab centres
     z_bnd_arr = pf.boundspace(nz, d_pix)
-    u_bnd_arr = pf.det_boundspace(nu, du, su)   # detector relative to source
+    u_bnd_arr = pf.det_boundspace(nu, du, su)   # relative to the source
     v_bnd_arr = pf.det_boundspace(nv, dv, sv)
     src_p_arr = pf.censpace(nsrc_p, dsrc_p, ssrc_p)
     src_z_arr = pf.censpace(nsrc_z, dsrc_z, ssrc_z)
-    # Path-length weight 1/cos(psi) per detector element, layout (nv, nu, 1)
+    # Path length per slab is d_pix/cos(psi); 1/(du*dv) averages over a bin
     u_arr = pf.det_censpace(nu, du, su)
     v_arr = pf.det_censpace(nv, dv, sv)
     w_vu = np.sqrt(DSD**2 + u_arr[None, :]**2 + v_arr[:, None]**2)/DSD
     w_vu = (w_vu*d_pix/(du*dv)).astype(np.float32)[:, :, None]
-    return p_bnd_arr, o_arr, z_bnd_arr, u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr, w_vu
+    grids = (p_bnd_arr, o_arr, z_bnd_arr, u_bnd_arr, v_bnd_arr, src_p_arr,
+             src_z_arr)
+    return grids, w_vu
+
+
+def _check_square_img(img_shape):
+    """Raise ValueError unless the volume is square in x and y."""
+    if img_shape[0] != img_shape[1]:
+        raise ValueError(f"img_shape {tuple(img_shape)}: the square "
+                         "geometry needs nx == ny")
 
 
 def dd_fp_square(img, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0,
                  dsrc_p=1.0, dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0,
                  ssrc_z=0.0, d_pix=1.0):
-    nx, ny, nz = img.shape
-    if nx != ny:
-        raise ValueError("nx must equal ny")
+    """
+    Return the distance-driven projection in the square geometry.
+
+    Parameters
+    ----------
+    img : (n, n, nz) array_like
+        Volume, centred on the origin; nx must equal ny.
+    nu, nv : int
+        Detector bins along the side (u) and in z (v).
+    nsrc_p, nsrc_z : int
+        Source positions along each side and in z.
+    DSO : float
+        Distance from the centre to each source plane [length].
+    DSD : float
+        Distance from each source to its detector plane [length].
+    du, dv : float, optional
+        Bin sizes [length]. Default is 1.
+    dsrc_p, dsrc_z : float, optional
+        Source spacing [length]. Default is 1.
+    su, sv : float, optional
+        Detector shifts relative to the source [bins]. Default is 0.
+    ssrc_p, ssrc_z : float, optional
+        Shift of the source grid [length]. Default is 0.
+    d_pix : float, optional
+        Voxel size [length]. Default is 1.
+
+    Returns
+    -------
+    sino : (4, nsrc_p, nsrc_z, nu, nv) ndarray
+        Bin-averaged line integrals (float32).
+
+    Raises
+    ------
+    ValueError
+        If nx != ny or the volume does not fit inside DSO.
+    """
+    _check_square_img(np.shape(img))
     img, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix = \
-        pf.as_float32(img, du, dv, dsrc_p, dsrc_z, su, sv,
-                      ssrc_p, ssrc_z, d_pix)
+        pf.as_float32(img, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z,
+                      d_pix)
     DSO, DSD = np.float64(DSO), np.float64(DSD)
     pf.check_fov(img.shape, d_pix, DSO)
+    nx, _, nz = img.shape
     img_xrow, img_yrow = _rows_3d(img)
-    grids = _square_grids(nx, nz, nu, nv, nsrc_p, nsrc_z, du, dv, dsrc_p,
-                          dsrc_z, su, sv, ssrc_p, ssrc_z, DSD, d_pix)
-    w_vu = grids[-1]
+    grids, w_vu = _square_grids(nx, nz, nu, nv, nsrc_p, nsrc_z, du, dv,
+                                dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, DSD,
+                                d_pix)
     sino = np.zeros((nsrc_p, nsrc_z, nv, nu, 4), dtype=np.float32)
-    dd_fp_translational(sino, img_yrow, img_xrow, *grids[:-1], du, dv, DSO, DSD)
+    _dd_fp_square(sino, img_yrow, img_xrow, *grids, du, dv, DSO, DSD)
     sino *= w_vu
-    return sino
+    return np.ascontiguousarray(sino.transpose(4, 0, 1, 3, 2))
 
 
 def dd_bp_square(sino, img_shape, DSO, DSD, du=1.0, dv=1.0, dsrc_p=1.0,
                  dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0, ssrc_z=0.0,
                  d_pix=1.0, norm=True):
-    nx, ny, nz = img_shape
-    if nx != ny:
-        raise ValueError("nx must equal ny")
+    """
+    Return the distance-driven back projection in the square geometry.
+
+    Parameters
+    ----------
+    sino : (4, nsrc_p, nsrc_z, nu, nv) array_like
+        Sinogram.
+    img_shape : (n, n, nz) tuple of int
+        Volume shape; nx must equal ny.
+    DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix : \
+optional
+        As in dd_fp_square.
+    norm : bool, optional
+        Scale by pf.bp_norm with 4*nsrc_p*nsrc_z views (True, default) or
+        return the bare adjoint.
+
+    Returns
+    -------
+    img : (n, n, nz) ndarray
+        Back projection (float32).
+    """
+    _check_square_img(img_shape)
     sino, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix = \
-        pf.as_float32(sino, du, dv, dsrc_p, dsrc_z, su, sv,
-                      ssrc_p, ssrc_z, d_pix)
+        pf.as_float32(sino, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z,
+                      d_pix)
+    if sino.ndim != 5 or sino.shape[0] != 4:
+        raise ValueError(f"sino shape {sino.shape}: expected "
+                         "(4, nsrc_p, nsrc_z, nu, nv)")
     DSO, DSD = np.float64(DSO), np.float64(DSD)
     pf.check_fov(img_shape, d_pix, DSO)
-    nsrc_p, nsrc_z, nv, nu, _ = sino.shape
-    grids = _square_grids(nx, nz, nu, nv, nsrc_p, nsrc_z, du, dv, dsrc_p,
-                          dsrc_z, su, sv, ssrc_p, ssrc_z, DSD, d_pix)
-    sino_w = np.ascontiguousarray(sino*grids[-1])
+    nx, ny, nz = img_shape
+    _, nsrc_p, nsrc_z, nu, nv = sino.shape
+    grids, w_vu = _square_grids(nx, nz, nu, nv, nsrc_p, nsrc_z, du, dv,
+                                dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, DSD,
+                                d_pix)
+    sino_w = np.ascontiguousarray(sino.transpose(1, 2, 4, 3, 0)*w_vu)
     img_xrow = np.zeros((ny, nz, nx), dtype=np.float32)
     img_yrow = np.zeros((nx, nz, ny), dtype=np.float32)
-    dd_bp_translational(img_yrow, img_xrow, sino_w, *grids[:-1], du, dv, DSO, DSD)
+    _dd_bp_square(img_yrow, img_xrow, sino_w, *grids, du, dv, DSO, DSD)
     img = img_xrow.transpose(2, 0, 1) + img_yrow.transpose(0, 2, 1)
     if norm:
         img *= pf.bp_norm(4*nsrc_p*nsrc_z, d_pix, du, dv, 3)
     return np.ascontiguousarray(img)
-
-
-# ----------------------------------------------------------------------------
-# EGP detector geometry (PyramidDetectorGeom): translational square geometry
-# with area sources and detector gaps.
-#
-# Differences from dd_fp_square / dd_bp_square:
-#   * Sources are the translation bins of the geometry (g.BinsY along the
-#     side, g.BinsZ in height), not a regular grid, and each one is an AREA
-#     (nDetElements x nDetElements rear elements, 0.48 x 0.48 m), not a point.
-#   * The detector bins are the front-minus-rear element offsets
-#     (g.DetThetas along the side, g.DetPhis in height), relative to the source.
-#   * For each (source bin, detector bin) only the rear elements whose front
-#     element is valid (on active counters of the same container stack; see
-#     PyramidDetectorGeom.element_mask_y/z) contribute. The shadow of a voxel
-#     is averaged exactly over those rear positions: the overlap of the
-#     detector bin with the shadow [a_l - m t, a_r - m t], integrated over the
-#     valid source offsets t, has a closed form (piecewise quadratic).
-#   * So the forward projection is the mean line integral over the valid
-#     element pairs of each bin: the same quantity as the measured lengths
-#     (sino_muons2lengths) and pym_sino. Bins with no valid pair are 0.
-#
-# Sides follow dd_fp_square / analytic_sino.square_rays: side k has its
-# source at -DSO*n_k, n = [(-1,0), (0,-1), (1,0), (0,1)], and its p and u
-# axes along s = [(0,1), (-1,0), (0,-1), (1,0)]; i.e. sides 0..3 are
-# East, North, West, South. hist_to_dd/dd_to_hist convert from/to the
-# hist_geant layout (961, 121, 360, 10, 4) with sides West, East, North,
-# South in the global frame.
-#
-# sino layout: [nsrc_p, nsrc_z, nv, nu, 4] = [nBinsY, nBinsZ, nDetPhi, nDetTheta, 4]
-# Image: img[ix, iy, iz], x and y centred on the pyramid axis, z from img_z0
-# (default 0 = the pyramid base) upwards, voxel size d_pix [m].
-# ----------------------------------------------------------------------------
-@njit(fastmath=False, inline='always', cache=True)
-def _ramp2(z):
-    """R(z) = max(z, 0)^2 / 2 (antiderivative of max(z, 0))."""
-    return 0.5*z*z if z > 0.0 else 0.0
-
-
-@njit(fastmath=False, inline='always', cache=True)
-def _src_overlap(a_l, a_r, b_l, b_r, m, runs, nrun, inv_len):
-    """
-    Overlap of the detector bin [b_l, b_r] with a voxel's shadow
-    [a_l - m*t, a_r - m*t], averaged over the valid source offsets t
-    (runs[k] = [t0, t1], k < nrun; inv_len = 1/total valid length).
-
-    |[b_l,b_r] & [c_l,c_r]| = r(b_r-c_l) - r(b_r-c_r) - r(b_l-c_l) + r(b_l-c_r),
-    r(z) = max(z,0); with c = a - tau, tau = m*t, each term integrates to
-    R(z + m*t1) - R(z + m*t0).
-    """
-    z1 = np.float64(b_r) - a_l
-    z2 = np.float64(b_r) - a_r
-    z3 = np.float64(b_l) - a_l
-    z4 = np.float64(b_l) - a_r
-    acc = 0.0
-    for k in range(nrun):
-        t0 = m*np.float64(runs[k, 0])
-        t1 = m*np.float64(runs[k, 1])
-        acc += ((_ramp2(z1 + t1) - _ramp2(z1 + t0)) - (_ramp2(z2 + t1) - _ramp2(z2 + t0))
-                - (_ramp2(z3 + t1) - _ramp2(z3 + t0)) + (_ramp2(z4 + t1) - _ramp2(z4 + t0)))
-    return acc*inv_len/m
-
-
-@njit(fastmath=True, parallel=True, cache=True)
-def dd_fp_translational_det(sino, img_yrow, img_xrow, p_bnd_arr, o_arr, z_bnd_arr,
-                            u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr,
-                            runs_p, nrun_p, inv_len_p, runs_z, nrun_z, inv_len_z,
-                            hw_p, hw_z, du, dv, DSO, DSD):
-    """sino += A img (unweighted; see dd_fp_detector). hw_p, hw_z: half widths
-    of the source bins [m]."""
-    n_orth, nz, n_drv = img_yrow.shape
-    nsrc_p, nsrc_z, nv, nu, _ = sino.shape
-    inv_du = 1.0/du
-    inv_dv = 1.0/dv
-    u0 = u_bnd_arr[0]
-    v0 = v_bnd_arr[0]
-    mag_arr = DSD/(DSO - o_arr)
-
-    for i_sp in prange(nsrc_p):            # each thread owns sino[i_sp]
-        tmp_u = np.zeros((nu, 4), dtype=np.float64)
-        iu_lo = nu
-        iu_hi = 0
-        sp = np.float64(src_p_arr[i_sp])
-
-        for io in range(n_orth):
-            mag = mag_arr[io]
-            if mag <= 0.0:
-                continue
-            io_f = n_orth - 1 - io
-
-            for iz in range(nz):
-                for iu in range(iu_lo, iu_hi):
-                    for k in range(4):
-                        tmp_u[iu, k] = 0.0
-                iu_lo = nu
-                iu_hi = 0
-
-                # Sweep along the side: shadow of each voxel, averaged over
-                # the valid part of the source bin, on the u bins
-                for ip in range(n_drv):
-                    val0 = img_yrow[io, iz, ip]
-                    val1 = img_xrow[io, iz, n_drv - 1 - ip]
-                    val2 = img_yrow[io_f, iz, n_drv - 1 - ip]
-                    val3 = img_xrow[io_f, iz, ip]
-                    if val0 == 0.0 and val1 == 0.0 and val2 == 0.0 and val3 == 0.0:
-                        continue
-                    a_l = mag*(p_bnd_arr[ip] - sp)
-                    a_r = mag*(p_bnd_arr[ip + 1] - sp)
-                    iu_min = max(0, int(np.floor((a_l - mag*hw_p - u0)*inv_du)))
-                    iu_max = min(nu, int(np.floor((a_r + mag*hw_p - u0)*inv_du)) + 1)
-                    for iu in range(iu_min, iu_max):
-                        nr = nrun_p[i_sp, iu]
-                        if nr == 0:
-                            continue
-                        w = _src_overlap(a_l, a_r, u_bnd_arr[iu], u_bnd_arr[iu + 1],
-                                         mag, runs_p[i_sp, iu], nr, inv_len_p[i_sp, iu])
-                        if w <= 0.0:
-                            continue
-                        tmp_u[iu, 0] += val0*w
-                        tmp_u[iu, 1] += val1*w
-                        tmp_u[iu, 2] += val2*w
-                        tmp_u[iu, 3] += val3*w
-                        iu_lo = min(iu_lo, iu)
-                        iu_hi = max(iu_hi, iu + 1)
-                if iu_lo >= iu_hi:
-                    continue
-
-                # Spread over the source heights and v bins
-                z_l = z_bnd_arr[iz]
-                z_r = z_bnd_arr[iz + 1]
-                for i_sz in range(nsrc_z):
-                    c_l = mag*(z_l - src_z_arr[i_sz])
-                    c_r = mag*(z_r - src_z_arr[i_sz])
-                    iv_min = max(0, int(np.floor((c_l - mag*hw_z - v0)*inv_dv)))
-                    iv_max = min(nv, int(np.floor((c_r + mag*hw_z - v0)*inv_dv)) + 1)
-                    for iv in range(iv_min, iv_max):
-                        nr = nrun_z[i_sz, iv]
-                        if nr == 0:
-                            continue
-                        wv = _src_overlap(c_l, c_r, v_bnd_arr[iv], v_bnd_arr[iv + 1],
-                                          mag, runs_z[i_sz, iv], nr, inv_len_z[i_sz, iv])
-                        if wv <= 0.0:
-                            continue
-                        sino_blk = sino[i_sp, i_sz, iv]
-                        for iu in range(iu_lo, iu_hi):
-                            for k in range(4):
-                                sino_blk[iu, k] += tmp_u[iu, k]*wv
-
-
-@njit(fastmath=True, parallel=True, cache=True)
-def dd_bp_translational_det(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
-                            u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr,
-                            runs_p, nrun_p, inv_len_p, runs_z, nrun_z, inv_len_z,
-                            hw_p, hw_z, du, dv, DSO, DSD):
-    """img += A^T sino (unweighted; exact adjoint of dd_fp_translational_det)."""
-    n_orth, nz, n_drv = img_yrow.shape
-    nsrc_p, nsrc_z, nv, nu, _ = sino.shape
-    inv_du = 1.0/du
-    inv_dv = 1.0/dv
-    u0 = u_bnd_arr[0]
-    v0 = v_bnd_arr[0]
-    mag_arr = DSD/(DSO - o_arr)
-
-    # Slab io writes rows io and n_orth-1-io: give each thread a mirrored pair
-    for i_pair in prange((n_orth + 1)//2):
-        tmp_v = np.zeros((nu, 4), dtype=np.float64)
-        for k_pair in range(2):
-            i_lo = np.int64(i_pair)
-            io = i_lo if k_pair == 0 else n_orth - 1 - i_lo
-            if k_pair == 1 and io == i_lo:
-                break
-            mag = mag_arr[io]
-            if mag <= 0.0:
-                continue
-            io_f = n_orth - 1 - io
-
-            for i_sp in range(nsrc_p):
-                sp = np.float64(src_p_arr[i_sp])
-                for iz in range(nz):
-                    z_l = z_bnd_arr[iz]
-                    z_r = z_bnd_arr[iz + 1]
-                    tmp_v[:, :] = 0.0
-                    any_v = False
-                    for i_sz in range(nsrc_z):
-                        c_l = mag*(z_l - src_z_arr[i_sz])
-                        c_r = mag*(z_r - src_z_arr[i_sz])
-                        iv_min = max(0, int(np.floor((c_l - mag*hw_z - v0)*inv_dv)))
-                        iv_max = min(nv, int(np.floor((c_r + mag*hw_z - v0)*inv_dv)) + 1)
-                        for iv in range(iv_min, iv_max):
-                            nr = nrun_z[i_sz, iv]
-                            if nr == 0:
-                                continue
-                            wv = _src_overlap(c_l, c_r, v_bnd_arr[iv], v_bnd_arr[iv + 1],
-                                              mag, runs_z[i_sz, iv], nr, inv_len_z[i_sz, iv])
-                            if wv <= 0.0:
-                                continue
-                            any_v = True
-                            sino_blk = sino[i_sp, i_sz, iv]
-                            for iu in range(nu):
-                                for k in range(4):
-                                    tmp_v[iu, k] += sino_blk[iu, k]*wv
-                    if not any_v:
-                        continue
-
-                    for ip in range(n_drv):
-                        a_l = mag*(p_bnd_arr[ip] - sp)
-                        a_r = mag*(p_bnd_arr[ip + 1] - sp)
-                        iu_min = max(0, int(np.floor((a_l - mag*hw_p - u0)*inv_du)))
-                        iu_max = min(nu, int(np.floor((a_r + mag*hw_p - u0)*inv_du)) + 1)
-                        acc0 = 0.0
-                        acc1 = 0.0
-                        acc2 = 0.0
-                        acc3 = 0.0
-                        for iu in range(iu_min, iu_max):
-                            nr = nrun_p[i_sp, iu]
-                            if nr == 0:
-                                continue
-                            w = _src_overlap(a_l, a_r, u_bnd_arr[iu], u_bnd_arr[iu + 1],
-                                             mag, runs_p[i_sp, iu], nr, inv_len_p[i_sp, iu])
-                            if w <= 0.0:
-                                continue
-                            acc0 += tmp_v[iu, 0]*w
-                            acc1 += tmp_v[iu, 1]*w
-                            acc2 += tmp_v[iu, 2]*w
-                            acc3 += tmp_v[iu, 3]*w
-                        img_yrow[io, iz, ip] += acc0
-                        img_xrow[io, iz, n_drv - 1 - ip] += acc1
-                        img_yrow[io_f, iz, n_drv - 1 - ip] += acc2
-                        img_xrow[io_f, iz, ip] += acc3
-
-
-def _valid_runs(mask, offsets, d_el, kmax=4):
-    """
-    Runs of valid rear elements for every (source bin, detector bin).
-
-    mask : (n_src, n_det, nE) bool (PyramidDetectorGeom.element_mask_y/z)
-    offsets : (nE,) element centres relative to the source-bin centre [m]
-
-    Returns runs (n_src, n_det, kmax, 2) [t0, t1] [m], nrun (n_src, n_det),
-    inv_len (n_src, n_det) = 1/total valid length (0 where none).
-    """
-    n_src, n_det, nE = mask.shape
-    pad = np.zeros((n_src, n_det, 1), dtype=np.int8)
-    d = np.diff(np.concatenate([pad, mask.astype(np.int8), pad], axis=-1), axis=-1)
-    sb, st, se = np.nonzero(d == 1)          # run starts (element index)
-    eb, et, ee = np.nonzero(d == -1)         # run ends (exclusive), same order
-    key = sb*n_det + st
-    _, first, inv = np.unique(key, return_index=True, return_inverse=True)
-    rank = np.arange(key.size) - first[inv]
-    if rank.size and rank.max() >= kmax:
-        raise ValueError("more valid runs per bin than kmax")
-    runs = np.zeros((n_src, n_det, kmax, 2), dtype=np.float32)
-    runs[sb, st, rank, 0] = offsets[se] - 0.5*d_el
-    runs[sb, st, rank, 1] = offsets[ee - 1] + 0.5*d_el
-    nrun = np.zeros((n_src, n_det), dtype=np.int64)
-    np.add.at(nrun, (sb, st), 1)
-    n_valid = mask.sum(axis=-1)
-    inv_len = np.where(n_valid > 0, 1.0/np.maximum(n_valid, 1)/d_el, 0.0).astype(np.float64)
-    return runs, nrun, inv_len
-
-
-def _det_grids(g, n, nz, d_pix, img_z0, iY, iZ):
-    """Grids, valid-source runs and path-length weights for the detector geometry."""
-    iY = np.arange(g.nBinsY) if iY is None else np.atleast_1d(iY)
-    iZ = np.arange(g.nBinsZ) if iZ is None else np.atleast_1d(iZ)
-    d_el = g.dDetElement
-    p_bnd_arr = pf.boundspace(n, d_pix)
-    o_arr = pf.censpace(n, d_pix)
-    if img_z0 is None:                                   # centred, as dd_fp_square
-        z_bnd_arr = pf.boundspace(nz, d_pix)
-    else:
-        z_bnd_arr = (img_z0 + d_pix*np.arange(nz + 1)).astype(np.float32)
-    u_arr = np.asarray(g.DetThetas, dtype=np.float64)
-    v_arr = np.asarray(g.DetPhis, dtype=np.float64)
-    u_bnd_arr = np.append(u_arr - 0.5*d_el, u_arr[-1] + 0.5*d_el).astype(np.float32)
-    v_bnd_arr = np.append(v_arr - 0.5*d_el, v_arr[-1] + 0.5*d_el).astype(np.float32)
-    src_p_arr = np.asarray(g.BinsY, dtype=np.float32)[iY]
-    src_z_arr = np.asarray(g.BinsZ, dtype=np.float32)[iZ]
-    runs_p = _valid_runs(g.element_mask_y()[iY], np.asarray(g.DetElementsY), d_el)
-    runs_z = _valid_runs(g.element_mask_z()[iZ], np.asarray(g.DetElementsZ), d_el)
-    hw_p = 0.5*g.nDetElements*d_el
-    hw_z = 0.5*g.nDetElements*d_el
-    # Path length per slab d_pix/cos(psi), and the 1/(du dv) of the bin average
-    DSD = g.det_to_det
-    w_vu = np.sqrt(DSD**2 + u_arr[None, :]**2 + v_arr[:, None]**2)/DSD
-    w_vu = (w_vu*d_pix/(d_el*d_el)).astype(np.float32)[:, :, None]
-    grids = (p_bnd_arr, o_arr, z_bnd_arr, u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr,
-             *runs_p, *runs_z, np.float64(hw_p), np.float64(hw_z),
-             np.float64(d_el), np.float64(d_el), np.float64(-g.DetSrcX), np.float64(DSD))
-    return grids, w_vu
-
-
-def dd_valid_mask_detector(g, iY=None, iZ=None):
-    """
-    (nsrc_p, nsrc_z, nv, nu, 1) bool: bins with at least one valid element pair
-    (the same on all four sides). Broadcasts against dd_fp_detector output.
-    """
-    iY = np.arange(g.nBinsY) if iY is None else np.atleast_1d(iY)
-    iZ = np.arange(g.nBinsZ) if iZ is None else np.atleast_1d(iZ)
-    vy = g.element_mask_y()[iY].any(axis=-1)          # (nY, nu)
-    vz = g.element_mask_z()[iZ].any(axis=-1)          # (nZ, nv)
-    return (vy[:, None, None, :] & vz[None, :, :, None])[..., None]
-
-
-def _check_square_fov(img_shape, d_pix, g):
-    """The image must lie inside the square of front banks (|x|, |y| < 139.165 m)."""
-    half = 0.5*float(d_pix)*max(img_shape[0], img_shape[1])
-    if half >= -g.DetTrgX:
-        raise ValueError(f"Image half-width ({half:g} m) must be smaller than the distance "
-                         f"to the front banks ({-g.DetTrgX:g} m)")
-
-
-def _check_dd_layout(sino, g, iY, iZ):
-    """Raise a clear error if sino is not in the dd detector layout."""
-    nsp = g.nBinsY if iY is None else np.atleast_1d(iY).size
-    nsz = g.nBinsZ if iZ is None else np.atleast_1d(iZ).size
-    want = (nsp, nsz, g.nDetPhi, g.nDetTheta, 4)
-    if tuple(sino.shape) == want:
-        return
-    if tuple(sino.shape) == (g.nDetTheta, g.nDetPhi, nsp, nsz, 4):
-        raise ValueError(f"sino has the hist_geant layout {sino.shape}; convert it with "
-                         f"hist_to_dd(sino) to the dd layout {want}")
-    raise ValueError(f"sino shape {sino.shape} does not match the dd layout {want}")
-
-
-def dd_fp_detector(img, g, d_pix=1.0, img_z0=0.0, iY=None, iZ=None):
-    """
-    Forward projection for the EGP detector (PyramidDetectorGeom).
-
-    Parameters
-    ----------
-    img : (n, n, nz) array, img[ix, iy, iz]; x, y centred on the pyramid axis.
-        For lengths, the image is the fraction of rock in each voxel.
-    g : PyramidDetectorGeom
-    d_pix : voxel size [m]
-    img_z0 : height of the bottom of the image [m] (None: centred on z = 0,
-        as dd_fp_square)
-    iY, iZ : optional subsets of the source (translation) bins
-
-    Returns
-    -------
-    sino : float32 (nsrc_p, nsrc_z, nv, nu, 4)
-        Mean line integral over the valid element pairs of each bin; 0 where
-        a bin has none (dd_valid_mask_detector).
-    """
-    n, ny, nz = img.shape
-    if n != ny:
-        raise ValueError("nx must equal ny")
-    img, d_pix = pf.as_float32(img, d_pix)
-    _check_square_fov(img.shape, d_pix, g)
-    img_xrow, img_yrow = _rows_3d(img)
-    grids, w_vu = _det_grids(g, n, nz, d_pix, img_z0, iY, iZ)
-    nsp, nsz = grids[5].size, grids[6].size
-    sino = np.zeros((nsp, nsz, g.nDetPhi, g.nDetTheta, 4), dtype=np.float32)
-    dd_fp_translational_det(sino, img_yrow, img_xrow, *grids)
-    sino *= w_vu
-    return sino
-
-
-def dd_bp_detector(sino, g, img_shape, d_pix=1.0, img_z0=0.0, iY=None, iZ=None,
-                   norm=True):
-    """
-    Back projection for the EGP detector: exact adjoint of dd_fp_detector
-    (with norm=False).
-
-    NaN in sino (unmeasured bins) are treated as 0, so they do not
-    contribute. For SIRT, also leave them out of the row/column sums
-    (see below).
-
-    Parameters
-    ----------
-    sino : (nsrc_p, nsrc_z, nv, nu, 4) dd layout = (nBinsY, nBinsZ, nDetPhi,
-        nDetTheta, 4). Convert hist_geant sinograms with hist_to_dd first.
-    img_shape : (n, n, nz)
-    norm : scale as dd_bp_square (pf.bp_norm)
-
-    SIRT with measured lengths
-    --------------------------
-        b = hist_to_dd(L_meas)                              # NaN where unmeasured
-        W = np.isfinite(b) & dd_valid_mask_detector(g)
-        b = np.where(W, b, 0.0).astype(np.float32)
-        fp = lambda x: dd_fp_detector(x, g, d_pix, img_z0)
-        bp = lambda s: dd_bp_detector(s, g, img_shape, d_pix, img_z0, norm=False)
-        row = fp(np.ones(img_shape, np.float32))
-        R = np.where(W & (row > 0), 1.0/np.maximum(row, 1e-12), 0.0)
-        col = bp(W.astype(np.float32)*np.ones_like(b))
-        C = np.where(col > 0, 1.0/np.maximum(col, 1e-12), 0.0)
-        x = np.zeros(img_shape, np.float32)
-        for it in range(n_iter):
-            x += lam*C*bp(R*(b - fp(x)))
-            np.clip(x, 0.0, None, out=x)
-    """
-    n, ny, nz = img_shape
-    if n != ny:
-        raise ValueError("nx must equal ny")
-    d_pix = np.float32(d_pix)
-    _check_dd_layout(sino, g, iY, iZ)
-    _check_square_fov(img_shape, d_pix, g)
-    grids, w_vu = _det_grids(g, n, nz, d_pix, img_z0, iY, iZ)
-    sino_w = np.array(sino, dtype=np.float32, order='C', copy=True)     # one working copy
-    np.nan_to_num(sino_w, copy=False)
-    sino_w *= w_vu
-    img_xrow = np.zeros((ny, nz, n), dtype=np.float32)
-    img_yrow = np.zeros((n, nz, ny), dtype=np.float32)
-    dd_bp_translational_det(img_yrow, img_xrow, sino_w, *grids)
-    img = img_xrow.transpose(2, 0, 1) + img_yrow.transpose(0, 2, 1)
-    if norm:
-        nsp, nsz = grids[5].size, grids[6].size
-        img *= pf.bp_norm(4*nsp*nsz, d_pix, g.dDetElement, g.dDetElement, 3)
-    return np.ascontiguousarray(img)
-
-
-def hist_to_dd(sino_hist):
-    """
-    hist_geant layout (nT, nP, nY, nZ, 4), sides W, E, N, S in the global
-    frame (local_frame=False) -> dd layout (nY, nZ, nP, nT, 4), sides E, N, W, S.
-
-    The North and West sides run the other way along the side in the dd
-    frame, so their translation and theta axes are reversed (BinsY and
-    DetThetas are symmetric).
-    """
-    h = np.asarray(sino_hist).transpose(2, 3, 1, 0, 4)
-    out = np.empty(h.shape, dtype=h.dtype)
-    out[..., 0] = h[..., 1]                     # East
-    out[..., 1] = h[::-1, :, :, ::-1, 2]        # North
-    out[..., 2] = h[::-1, :, :, ::-1, 0]        # West
-    out[..., 3] = h[..., 3]                     # South
-    return out
-
-
-def dd_to_hist(sino_dd):
-    """Inverse of hist_to_dd."""
-    d = np.asarray(sino_dd)
-    out = np.empty(d.shape, dtype=d.dtype)
-    out[..., 1] = d[..., 0]
-    out[..., 2] = d[::-1, :, :, ::-1, 1]
-    out[..., 0] = d[::-1, :, :, ::-1, 2]
-    out[..., 3] = d[..., 3]
-    return out.transpose(3, 2, 0, 1, 4)

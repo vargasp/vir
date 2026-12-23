@@ -1,313 +1,265 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
-Created on Thu Aug 27 09:22:55 2020
+Phantoms: exact voxelised circles and spheres (partial-volume fractions)
+and sums of spheres from a table.
 
-@author: vargasp
+Variables
+---------
+Stems and affixes follow the package variable library (shape, d_pix, rho,
+S, C). Symbols used only here:
+
+    C                 (3,)        circle [x0, y0, r] [length]
+    S                 (4,)        sphere [x0, y0, z0, r] [length]
+    spheres           (n_s, 5)    sphere table [x, y, z, r, value]
+    n_quad            int         Gauss-Legendre nodes per axis
+
+Conventions
+-----------
+Volumes are img[ix, iy, iz] centred on the origin, the grid of vir.proj.
+Binary (inside or not) masks are in vir.image.masks.
 """
 
-import os
 import numpy as np
-import vir
 
-class Phantom:
+
+
+def _gauss(n):
+    """Return Gauss-Legendre nodes on [-1/2, 1/2] and weights summing to 1."""
+    g, w = np.polynomial.legendre.leggauss(n)
+    return 0.5*g, 0.5*w
+
+
+# ----------------------------------------------------------------------------
+# Voxelised shapes
+# ----------------------------------------------------------------------------
+def voxelize_circle(C, shape, d_pix=1.0, rho=1.0, n_quad=16):
     """
-    Attributes
-    ----------
-    nS: int
-        The number of spheres in the phantom.
-    S : (nS, 5) numpy ndarray
-        A 2d array of spheres with the parmeters [x,y,z,r,value]
-    
-    Methods
-    -------
-    updateSpheres(self, spheres)
-        Updates the array of projection angles with a custom array
-    formatSpheres(spheres)
-        Formats the array_like object to (nS, 5) numpy ndarray     
-    sphereExtent()
-        Returns the min and max extent of the phantom
-            
-    Raises
-    ------
-    ValueError
-        If spheres array does not have the correct shape.        
-    """
-    def __init__(self,spheres=None):
-        """
-        Parameters
-        ----------
-        spheres : (nS, 5) array_like
-            The number of spheres in the phantom. Default is None
-        """
-        if spheres is not None:
-            self.S = self.formatSpheres(spheres)
-                        
-        else:
-            self.S = np.empty([0,5])
-            
-        self.nS = self.S.shape[0]    
+    Return an image of a circle: rho times the area fraction inside it.
 
-
-    def updateSpheres(self,spheres):
-        """
-        updateSpheres(self, spheres)
-            Updates the array of projection angles with a custom array
-
-        Parameters
-        ----------
-        spheres : (nS, 5) array_like
-            The number of spheres in the phantom. Default is None
-        """
-        self.S = self.formatSpheres(spheres)
-        self.nS = self.S.shape[0]
-
-
-    def formatSpheres(self, spheres):
-        """
-        formatSpheres(spheres)
-            Formats the array_like object to (nS, 5) numpy ndarray
-
-        Parameters
-        ----------
-        spheres : (nS, 5) array_like
-            The number of spheres in the phantom. Default is None
-        """
-        spheres = np.array(spheres, copy=True, dtype=float)
-        
-        if spheres.shape[-1] != 5:
-            raise ValueError('Sphere parameters must have (nS, 5) shape')
-            
-        if spheres.ndim == 1:
-            spheres = spheres[np.newaxis,:]
-            
-        return spheres
-    
-    def sphereExtent(self):
-        """
-        sphereExtent()
-            Returns the min and max extent of the phantom
-
-        Returns
-        -------
-         : ((3), (3)) tuple
-            The min and max paramters of the phantom (x,y,z) 
-        """
-        min_values = np.min(self.S[:,:3].T - self.S[:,3],axis=1)
-        max_values = np.max(self.S[:,:3].T + self.S[:,3],axis=1)
-
-        return (min_values, max_values)
-    
-    def minDetectorElems(self, dDets, pow2=True): 
-        dDets = np.array(dDets,dtype=float)
-        if dDets.size == 1:
-            dDets = np.repeat(dDets,2)
-        
-        min_values, max_values  = self.sphereExtent()
-        dValues =  (max_values - min_values)
-        
-        nW = np.ceil(np.max(dValues[:2])/dDets[0])
-        nH = np.ceil(dValues[2])/dDets[1]
-        
-        if pow2:
-            return np.array((2**np.ceil(np.log2(nW)), \
-                            2**np.ceil(np.log2(nH))), dtype=int)
-        else:
-            return np.array((nW,nH), dtype=int)
-
-
-class DiscretePhantom:
-    """
-    Attributes
-    ----------
-    nX : int
-        The number of samples in the X dimension of the image space.
-    nY : int
-        The number of samples in the Y dimension of the image space.
-    nZ : int
-        The number of samples in the Z dimension of the image space.
-    dX : float
-        The sampling interval in the X dimension of the image space.
-    dY : float
-        The sampling interval in the Y dimension of the image space.
-    dZ : float
-        The sampling interval in the Z dimension of the image space.
-    XX : (nX, nY, nZ) numpy ndarray 
-        The X coordinate arrays
-    YY : (nX, nY, nZ) numpy ndarray 
-        The Y coordinate arrays
-    ZZ : (nX, nY, nZ) numpy ndarray 
-        The Z coordinate arrays
-    """    
-    def __init__(self,nPixels=512,dPixel=1.0):
-        """
-        Parameters
-        ----------
-        nPixels : int or (3) array_like
-            The number of samples in the X, Y, and Z dimensions. Default is 512
-        dPixels : float or (3) array_like
-            The sampling interval in the X, Y, and Z dimensions. Default is 1.0           
-        """
-        #Converts and assigns paramters to approprate data types
-        nPixels = np.array(nPixels,dtype=int)
-        if nPixels.size == 1:
-            nPixels = np.repeat(nPixels,3)
-        self.nX,self.nY,self.nZ = nPixels
-                 
-        dPixel = np.array(dPixel,dtype=float)
-        if dPixel.size == 1:
-            dPixel = np.repeat(dPixel,3)
-        self.dX,self.dY,self.dZ = dPixel
-        
-        self.X = vir.censpace(self.nX,d=self.dX)
-        self.Y = vir.censpace(self.nY,d=self.dY)
-        self.Z = vir.censpace(self.nZ,d=self.dZ)
-                                                                           
-        self.XX, self.YY, self.ZZ = np.meshgrid(self.X,self.Y,self.Z)
-
-        self.phantom = np.zeros([ self.nX, self.nY, self.nZ])
-
-    def updatePhantom(self,phantom):
-        self.phantom = phantom
-        
-    def updatePhantomDiscrete(self,spheres):
-        self.phantom[:,:,:] = 0.0
-        
-        dPix = np.array((self.dX,self.dY,self.dZ))
-        for S in spheres:
-            self.phantom += discrete_sphere(nPixels=(self.nX, self.nY, self.nZ), \
-                            center=np.array(S[:3])/dPix, radius=S[3]/dPix[0])*S[4]
-
-
-def DerenzoPhantomSpheres(value=1.0,z=10.0, scale = 1.0):
-    """
-    Calculates the sphere paramters for a 3d Derenzo phantom.
-    
     Parameters
     ----------
-    value : float
-        The value of the spheres. Defaults to 1.0
-    z : float
-        The distance to span in the Z direction. This paramtere will determine
-        the maximium number of spheres that will be generated. All sphere's
-        centers that  fit within the z span will be generated. Default is 10.0       
-    scale : float
-        Scales the size and spacing of the spheres. The current diameters of
-        the spheres are [0.8, 1.0, 1.25, 1.5, 2.0, 2.5] with spacing 2x the
-        diamater. Default = 1.0
+    C : (3,) array_like
+        Circle [x0, y0, r] [length].
+    shape : (nx, ny) tuple of int
+        Image shape; the image is centred on the origin.
+    d_pix : float, optional
+        Pixel size [length]. Default is 1.
+    rho : float, optional
+        Value inside the circle. Default is 1.
+    n_quad : int, optional
+        Gauss-Legendre nodes across each pixel in x (y is exact). Default
+        is 16.
 
     Returns
     -------
-    S : (nS, 5) numpy array
-        The [x,y,z,radius,value] of each spehere in the phantom
+    img : (nx, ny) ndarray
+        float32 image.
     """
-    #Reads in the Derenzo csv file
-    mod_dir = os.path.dirname(os.path.realpath(__file__))
-    phantom_file = np.loadtxt(os.path.join(mod_dir,"Data/Phantoms/","derenzo3d.csv"),delimiter=',')
-
-    #Seperates the spheres in two planes based on hexagonal close packing
-    S_P1 = phantom_file[np.where(phantom_file[:,2] == 0)]
-    S_P2 = phantom_file[np.where(phantom_file[:,2] != 0)]
-
-    #Counts the number differnt spheres in each radii set
-    radii, nS_P1 = np.unique(S_P1[:,3], return_counts=True)
-    radii, nS_P2 = np.unique(S_P2[:,3], return_counts=True)
-
-    #Delta Zs between the radii sets
-    dZ = 2.*np.unique(phantom_file[:,2])[1:]
-
-    #Number of z planes for radii set    
-    nZ1 = (2*((z/2) // dZ) + 1).astype(int)
-    nZ2 = (2*(((z/2 - dZ/2) // dZ) + 1)).astype(int)
-
-    #Creates the list of sphere parameters
-    S = []
-    for i, r in enumerate(radii):    
-        Z1 = vir.censpace(nZ1[i],d=dZ[i])
-        Z2 = vir.censpace(nZ2[i],d=dZ[i])
-        
-        S1s = np.tile(S_P1[np.where(S_P1[:,3] == r)], (nZ1[i],1))
-        S2s = np.tile(S_P2[np.where(S_P2[:,3] == r)], (nZ2[i],1))
-        S1s[:,2] = np.repeat(Z1,nS_P1[i])
-        S2s[:,2] = np.repeat(Z2,nS_P2[i])
-
-        S.append(np.vstack([S1s,S2s]))
-
-    #Create np array and scales the parameters
-    S = np.vstack(S)*scale
-
-    #Creates the vlaues column
-    v = value*np.ones((S.shape[0],1))
-
-    return np.hstack((S,v))
+    x0, y0, r = C
+    nx, ny = shape
+    x_bnd_arr = d_pix*(np.arange(nx + 1) - nx/2) - x0
+    y_bnd_arr = d_pix*(np.arange(ny + 1) - ny/2) - y0
+    g, w = _gauss(n_quad)
+    x_q = 0.5*(x_bnd_arr[:-1] + x_bnd_arr[1:])[:, None] + d_pix*g
+    h2 = r*r - x_q**2
+    h = np.sqrt(np.clip(h2, 0, None))
+    ov = np.clip(np.minimum(y_bnd_arr[None, None, 1:], h[:, :, None])
+                 - np.maximum(y_bnd_arr[None, None, :-1], -h[:, :, None]),
+                 0, None)
+    ov *= (h2 > 0)[:, :, None]
+    frac = np.einsum('xqy,q->xy', ov, w)/d_pix
+    return (rho*frac).astype(np.float32)
 
 
-
-def discrete_sphere(nPixels=512, center=None, radius=10):
+def voxelize_sphere(S, shape, d_pix=1.0, rho=1.0, n_quad=8, approx=False):
     """
-        Returns a boolean array with a cicular mask with the specifiec paramters
-        
-        Parameters:
-        
-        center:    The location of the center of the mask (j,i)  [index]
-        radius:    The size of the mask's radius in pixels
-        img_shape: List or tuple specifying pixels [nrows,ncols] for the image
-       
-        Returns:
-        
-        A boolean array with a cicular mask
+    Return a volume of a sphere: rho times the voxel fraction inside it.
+
+    Parameters
+    ----------
+    S : (4,) array_like
+        Sphere [x0, y0, z0, r] [length].
+    shape : (nx, ny, nz) tuple of int
+        Volume shape; the volume is centred on the origin.
+    d_pix : float, optional
+        Voxel size [length]. Default is 1.
+    rho : float, optional
+        Value inside the sphere. Default is 1.
+    n_quad : int, optional
+        Gauss-Legendre nodes per axis in x and y for voxels on the surface
+        (z overlap is exact). Default is 8, which gives about 1e-4 relative
+        accuracy (the integrand has a square-root edge).
+    approx : bool, optional
+        Use a fast linear ramp of the signed distance over half a voxel
+        diagonal instead. Default is False.
+
+    Returns
+    -------
+    img : (nx, ny, nz) ndarray
+        float32 volume.
+    """
+    x0, y0, z0, r = S
+    nx, ny, nz = shape
+
+    if approx:
+        x = d_pix*(np.arange(nx)[:, None, None] + 0.5 - nx/2) - x0
+        y = d_pix*(np.arange(ny)[None, :, None] + 0.5 - ny/2) - y0
+        z = d_pix*(np.arange(nz)[None, None, :] + 0.5 - nz/2) - z0
+        dist = np.sqrt(x*x + y*y + z*z) - r
+        ramp = d_pix*np.sqrt(3)/2
+        return (rho*np.clip(0.5 - dist/ramp, 0, 1)).astype(np.float32)
+
+    def bounds(n, c):
+        b = d_pix*(np.arange(n + 1) - n/2) - c
+        return b[:-1], b[1:]
+
+    x_l, x_r = bounds(nx, x0)
+    y_l, y_r = bounds(ny, y0)
+    z_l, z_r = bounds(nz, z0)
+    XL, YL, ZL = np.meshgrid(x_l, y_l, z_l, indexing='ij')
+    XR, YR, ZR = np.meshgrid(x_r, y_r, z_r, indexing='ij')
+
+    def nearest(lo, hi):
+        return np.clip(0.0, lo, hi)
+
+    def farthest(lo, hi):
+        return np.maximum(np.abs(lo), np.abs(hi))
+
+    d_min = np.sqrt(nearest(XL, XR)**2 + nearest(YL, YR)**2
+                    + nearest(ZL, ZR)**2)
+    d_max = np.sqrt(farthest(XL, XR)**2 + farthest(YL, YR)**2
+                    + farthest(ZL, ZR)**2)
+
+    frac = np.zeros((nx, ny, nz))
+    frac[d_max <= r] = 1.0
+    edge = (d_min < r) & (d_max > r)
+    if edge.any():
+        g, w = _gauss(n_quad)
+        x_q = (0.5*(XL[edge] + XR[edge]))[:, None] + d_pix*g
+        y_q = (0.5*(YL[edge] + YR[edge]))[:, None] + d_pix*g
+        h2 = r*r - x_q[:, :, None]**2 - y_q[:, None, :]**2
+        h = np.sqrt(np.clip(h2, 0, None))
+        z_lo = np.maximum(ZL[edge][:, None, None], -h)
+        z_hi = np.minimum(ZR[edge][:, None, None], h)
+        ov = np.clip(z_hi - z_lo, 0, None)*(h2 > 0)
+        frac[edge] = np.einsum('bij,i,j->b', ov, w, w)/d_pix
+    return (rho*frac).astype(np.float32)
+
+
+def voxelize_spheres(spheres, shape, d_pix=1.0, n_quad=8, approx=False):
+    """
+    Return a volume holding the sum of the spheres in a table.
+
+    Parameters
+    ----------
+    spheres : (n_s, 5) array_like
+        [x, y, z, r, value] per sphere [length].
+    shape : (nx, ny, nz) tuple of int
+        Volume shape; the volume is centred on the origin.
+    d_pix, n_quad, approx : optional
+        As in voxelize_sphere.
+
+    Returns
+    -------
+    img : (nx, ny, nz) ndarray
+        float32 volume.
+    """
+    img = np.zeros(shape, dtype=np.float32)
+    for row in format_spheres(spheres):
+        img += voxelize_sphere(row[:4], shape, d_pix, row[4], n_quad, approx)
+    return img
+
+
+# ----------------------------------------------------------------------------
+# Sphere tables
+# ----------------------------------------------------------------------------
+def format_spheres(spheres):
+    """
+    Return a sphere table as a float (n_s, 5) array.
+
+    Parameters
+    ----------
+    spheres : (5,) or (n_s, 5) array_like
+        [x, y, z, r, value] per sphere.
+
+    Returns
+    -------
+    (n_s, 5) ndarray
+        A copy.
+
+    Raises
+    ------
+    ValueError
+        If the last axis is not 5 long.
+    """
+    spheres = np.array(spheres, dtype=float, copy=True, ndmin=2)
+    if spheres.ndim != 2 or spheres.shape[-1] != 5:
+        raise ValueError(f"spheres shape {spheres.shape}: expected (n_s, 5)")
+    return spheres
+
+
+class Phantom:
+    """
+    A phantom made of spheres.
+
+    Parameters
+    ----------
+    spheres : (n_s, 5) array_like, optional
+        [x, y, z, r, value] per sphere [length]. Default is none.
+
+    Attributes
+    ----------
+    spheres : (n_s, 5) ndarray
+        The sphere table.
+    n_s : int
+        Number of spheres.
     """
 
-    nPixels = np.array(nPixels,dtype=int)
-    if nPixels.size == 1:
-        nPixels = np.repeat(nPixels,3)
+    def __init__(self, spheres=None):
+        self.update(np.empty((0, 5)) if spheres is None else spheres)
 
-    if center is None:
-        center = nPixels/2.0
-    else:
-        center = np.array(center) + nPixels/2.0
-            
-    x,y,z = np.indices((nPixels[0],nPixels[1],nPixels[2])) + 0.5
-    
-    return (x - center[0])**2 + (y - center[1])**2 + (z - center[2])**2 < radius**2
+    def update(self, spheres):
+        """Replace the sphere table."""
+        self.spheres = format_spheres(spheres)
+        self.n_s = self.spheres.shape[0]
 
+    def extent(self):
+        """
+        Return the bounding box of the spheres.
 
-def discrete_circle(nPixels=512, center=None, radius=10, upsample=1):
-    """
-        Returns a boolean array with a cicular mask with the specifiec paramters
-        
-        Parameters:
-        
-        center:    The location of the center of the mask (j,i)  [index]
-        radius:    The size of the mask's radius in pixels
-        img_shape: List or tuple specifying pixels [nrows,ncols] for the image
-       
-        Returns:
-        
-        A boolean array with a cicular mask
-    """
+        Returns
+        -------
+        lo, hi : (3,) ndarray
+            Smallest and largest x, y, z covered [length].
+        """
+        xyz, r = self.spheres[:, :3], self.spheres[:, 3:4]
+        return (xyz - r).min(axis=0), (xyz + r).max(axis=0)
 
-    upsample = int(upsample)
+    def min_detector(self, d_det, pow2=True):
+        """
+        Return the detector size that covers the phantom from any angle.
 
-    nPixels = upsample*np.array(nPixels,dtype=int)
-    if nPixels.size == 1:
-        nPixels = np.repeat(nPixels,2)
+        Parameters
+        ----------
+        d_det : float or (2,) array_like
+            Bin size along u and v [length].
+        pow2 : bool, optional
+            Round up to powers of 2. Default is True.
 
-    if center is None:
-        center = nPixels/2.0
-    else:
-        center = upsample*np.array(center) + nPixels/2.0
-            
-    x,y = np.indices((nPixels[0],nPixels[1])) + 0.5
-    
-    return vir.rebin( ((x - center[0])**2 + (y - center[1])**2 < (upsample*radius)**2), nPixels/upsample)
+        Returns
+        -------
+        (2,) int ndarray
+            (nu, nv): the larger of the x and y extents over du, and the z
+            extent over dv.
+        """
+        du, dv = np.broadcast_to(np.asarray(d_det, dtype=float), (2,))
+        lo, hi = self.extent()
+        size = hi - lo
+        nu = np.ceil(np.max(size[:2])/du)
+        nv = np.ceil(size[2]/dv)
+        if pow2:
+            nu, nv = 2**np.ceil(np.log2(nu)), 2**np.ceil(np.log2(nv))
+        return np.array((nu, nv), dtype=int)
 
-
-
-
-
-
-
-
-
-
+    def voxelize(self, shape, d_pix=1.0, n_quad=8, approx=False):
+        """Return the phantom voxelised (see voxelize_spheres)."""
+        return voxelize_spheres(self.spheres, shape, d_pix, n_quad, approx)

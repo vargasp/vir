@@ -1,4 +1,9 @@
 # -*- coding: utf-8 -*-
+#
+# ARCHIVED in the 2026 reset: kept for reference, not maintained or tested,
+# and not imported by vir.
+# CUDA projector sketch, superseded by vir.proj. Needs numba.cuda.
+#
 """
 Created on Wed Dec 17 10:01:03 2025
 

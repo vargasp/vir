@@ -1,41 +1,16 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """
-Created on Thu Nov 19 22:27:39 2020
+vir.deprecated: archived projectors from before vir.proj.
 
-@author: vargasp
+Nothing here is imported by vir, maintained or tested. Import a module
+explicitly to use it, for example ``import vir.deprecated.proj1``; several
+need modules that no longer exist (see each file's header).
+
+    proj           pure-Python projector
+    proj_ctype     ctypes projector (needs projection.so from projection_c.c)
+    proj_mp        multiprocessing projector
+    proj_numba     numba projector sketch
+    proj_cuda      CUDA projector sketch
+    mpct           shared-memory helpers for proj_ctype and proj_mp
+    proj1, proj2   older projectors and reconstruction
+    projection_c.c, siddons.c, siddons.h   C sources
 """
-
-
-modules = ["proj"]
-
-try:
-    import multiprocessing as mp
-    import ctypes
-    modules.append("proj_ctype")
-except:
-    print("proj_mpct not laoded")
-
-try:
-    import multiprocessing as mp
-    import ctypes
-    modules.append("proj_mp")
-except:
-    print("proj_mp not laoded")
-
-
-try:
-    import numba
-    modules.append("proj_numba")
-except:
-    print("proj_numba not laoded")
-
-
-try:
-    from numba import cuda
-    modules.append("proj_cuda")
-except:
-    print("proj_cuda not laoded")
-
-
-__all__ = modules

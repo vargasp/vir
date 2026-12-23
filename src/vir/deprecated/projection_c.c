@@ -1,3 +1,5 @@
+/* ARCHIVED in the 2026 reset: C source for the ctypes projectors in
+   vir/deprecated; not built or tested. */
 /*
 NAME:
 proj.c
