@@ -93,8 +93,10 @@ with tempfile.TemporaryDirectory() as tmp:
         vt.read_tiff(tmp/"multi.tif", frame=2),
         ovt.ReadTiffImageStack(str(tmp/"multi.tif"), 2))
     ovt.save_png(img, str(tmp/"o.png"), vmax=0.8, vmin=0.1)
-    vt.write_png(img, tmp/"n.png", vmin=0.1, vmax=0.8)
-    res["write_png == save_png"] = np.array_equal(
+    # write_png now takes img[ix, iy] and stores a picture (x across, y up):
+    # the old file is the new one written from the picture-ordered array
+    vt.write_png(img[::-1].T, tmp/"n.png", vmin=0.1, vmax=0.8)
+    res["write_png(img[::-1].T) == save_png(img)"] = np.array_equal(
         np.array(Image.open(tmp/"o.png")), np.array(Image.open(tmp/"n.png")))
     vt.write_gif(np.moveaxis(vol, -1, 0), tmp/"anim", fps=10)
     with Image.open(tmp/"anim.gif") as im:

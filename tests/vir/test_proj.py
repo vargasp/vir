@@ -90,7 +90,7 @@ PAIRS_3D = [
                                                         PAIRS_3D])
 def test_adjoint_cone(name, A, At):
     na = 2 if "upsample" in name else 3
-    assert _adjoint_err(A, At, VOL, (na, 9, 7)) < 1e-5
+    assert _adjoint_err(A, At, VOL, (na, 7, 9)) < 1e-5
 
 
 @pytest.mark.parametrize("module, joseph", [(rd, False), (rd, True),
@@ -104,7 +104,7 @@ def test_adjoint_square(module, joseph):
     err = _adjoint_err(
         lambda x: fp(x, 7, 5, 4, 3, 20.0, 35.0, **SQ, **kw),
         lambda y: bp(y, vol.shape, 20.0, 35.0, norm=False, **SQ, **kw),
-        vol, (4, 4, 3, 7, 5))
+        vol, (4, 4, 3, 5, 7))
     assert err < 1e-5
 
 
@@ -157,8 +157,8 @@ def test_par_2d_matches_circle():
     sino = rd.rd_fp_par_2d(img, ANG, nu, du, 0.25, d_pix)
     pt_src, pt_trg = asn._parallel_ends(ANG, u_arr[:, None], np.zeros((1, 1)))
     bins = _pick_bins(ref)
-    brute = _voxel_line_integrals(img, d_pix, pt_src[..., 0, :, 0, :],
-                                  pt_trg[..., 0, :, 0, :], bins)
+    brute = _voxel_line_integrals(img, d_pix, pt_src[:, 0, :, 0],
+                                  pt_trg[:, 0, :, 0], bins)
     assert np.allclose([sino[b] for b in bins], brute, rtol=2e-3)
 
 
@@ -176,8 +176,8 @@ def test_fan_2d_matches_circle():
     pt_src, pt_trg = asn._circular_ends(ANG, u_arr[:, None],
                                         np.zeros((1, 1)), DSO, DSD)
     bins = _pick_bins(ref)
-    brute = _voxel_line_integrals(img, d_pix, pt_src[..., 0, :, 0, :],
-                                  pt_trg[..., 0, :, 0, :], bins)
+    brute = _voxel_line_integrals(img, d_pix, pt_src[:, 0, :, 0],
+                                  pt_trg[:, 0, :, 0], bins)
     assert np.allclose([sino[b] for b in bins], brute, rtol=2e-3)
 
 
@@ -192,7 +192,7 @@ def test_cone_3d_matches_sphere():
                                   n_sub=4)
     for fp in (dd.dd_fp_cone_3d, pd.pd_fp_cone_3d):
         sino = fp(vol, ang, nu, nv, DSO, DSD, du, dv, 0.2, -0.1, d_pix)
-        assert sino.shape == (3, nu, nv)
+        assert sino.shape == (3, nv, nu)
         assert np.abs(sino - ref).max() < 0.07*ref.max()
         assert sino.sum() == pytest.approx(ref.sum(), rel=0.01)
 
@@ -206,6 +206,28 @@ def test_cone_3d_matches_sphere():
     assert np.allclose([sino[b] for b in bins], brute, rtol=2e-3)
 
 
+def test_sinogram_layout_is_view_row_column():
+    # At ang = 0 the u axis is +y and v is +z: a sphere at y > 0, z > 0
+    # lands right of centre along the last axis and above centre along
+    # the row axis
+    S = (0.0, 1.5, 1.0, 1.0)
+    d_pix, nu, nv = 0.5, 15, 11
+    vol = phantoms.voxelize_sphere(S, (12, 12, 10), d_pix)
+    u_arr = pf.det_censpace(nu, 1.0, 0.0)
+    v_arr = pf.det_censpace(nv, 1.0, 0.0)
+    views = [m(vol, [0.0], nu, nv, DSO, DSD, d_pix=d_pix)[0]
+             for m in (rd.rd_fp_cone_3d, pd.pd_fp_cone_3d,
+                       dd.dd_fp_cone_3d)]
+    views.append(asn.sphere_sino_cone_3d(S, [0.0], u_arr, v_arr, DSO,
+                                         DSD)[0])
+    for fp in (rd.rd_fp_square, dd.dd_fp_square):
+        views.append(fp(vol, nu, nv, 1, 1, DSO, DSD, d_pix=d_pix)[0, 0, 0])
+    for view in views:
+        assert view.shape == (nv, nu)
+        assert view.sum(axis=0).argmax() > nu//2     # u: last axis
+        assert view.sum(axis=1).argmax() > nv//2     # v: rows
+
+
 def test_square_layout_and_values_match_sphere():
     S = (0.4, -0.6, 0.2, 2.0)
     d_pix = 0.5
@@ -214,7 +236,7 @@ def test_square_layout_and_values_match_sphere():
     ref = asn.sphere_sino_square(S, *args, **SQ, n_sub=4)
     sino_dd = dd.dd_fp_square(vol, *args, **SQ, d_pix=d_pix)
     sino_rd = rd.rd_fp_square(vol, *args, **SQ, d_pix=d_pix)
-    assert sino_dd.shape == sino_rd.shape == (4, 5, 3, 9, 7)
+    assert sino_dd.shape == sino_rd.shape == (4, 5, 3, 7, 9)
     assert np.abs(sino_dd - ref).max() < 0.1*ref.max()
     assert sino_dd.sum() == pytest.approx(ref.sum(), rel=0.01)
 
@@ -245,7 +267,7 @@ def test_sphere_par_3d_matches_circle_through_centre():
     u_arr = np.linspace(-4, 4, 17)
     sino = asn.sphere_sino_par_3d(S, ANG, u_arr, [0.0])
     circ = asn.circle_sino_par_2d((1.0, -0.5, 3.0), ANG, u_arr)
-    assert np.allclose(sino[:, :, 0], circ)
+    assert np.allclose(sino[:, 0, :], circ)
 
 
 def test_sphere_frustum_volumes_sum_to_sphere():

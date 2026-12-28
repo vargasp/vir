@@ -13,9 +13,14 @@ No compatibility aliases are kept: an old name raises `AttributeError` or
 These change numbers without raising an error. Each is explained in its
 section below.
 
-- **Sinograms are `(na, nu, nv)`** (view, column, row); the old code
-  mostly used `(view, row, col)`. Calibration parameters keep their
-  meaning, so stored values carry over.
+- **3-D sinograms are `(na, nv, nu)`** (view, row, column): each view is
+  a detector frame as a camera stores it, the order of tomopy and of
+  ASTRA's frames. The old sinogram, calibration and helical code used
+  this order already, so its arrays and stored calibrations carry over
+  unchanged. **The old projectors and analytic sinograms used
+  `(na, nu, nv)`**: swap the last two axes of their results
+  (`np.swapaxes(old, -1, -2)`). The square geometry is
+  `(4, nsrc_p, nsrc_z, nv, nu)`.
 - **Images index as `[ix, iy]` (and `[ix, iy, iz]`)**: Gaussian images,
   polar coordinate maps, `polyfit2d` coefficients and voxelised phantoms
   used `[iy, ix]` in places. Transpose old results to compare.
@@ -47,6 +52,7 @@ Sections:
 - [vir (core_funcs)](#vir-core_funcs---vircore-vircoords-viracq-virimagemasks)
 - [vir.analytic_geom (renamed functions)](#viranalytic_geom-renamed-functions)
 - [vir.affine_transforms](#viraffine_transforms---viraffine)
+- [vir.comp_vision](#vircomp_vision---viraffine-virimageresolution)
 - [vir.proj_geom](#virproj_geom---viracq)
 - [vir.images and file reading in vir.sinogram](#virimages-and-file-reading-in-virsinogram---vt)
 - [vir.processing spectra, beam hardening and line integrals](#virprocessing-spectra-beam-hardening-and-line-integrals---xcompy)
@@ -224,6 +230,57 @@ New: `plane_normalize`, `plane_to_point_normal`, `plane_from_point_normal`,
 - **`index_coords`:** works for 1-D shapes (`coords_array` failed) and
   raises `ValueError` for more than 3 dimensions (`coords_array` printed a
   message, then failed).
+- **`rotation_matrix` `extrinsic` now means what it says:** the old
+  `rotateMat(extrinsic=True)` (its default) passed an upper-case sequence
+  to SciPy, which SciPy reads as intrinsic rotations, and `False` gave
+  extrinsic ones. The default is now `extrinsic=False`, so calls that
+  leave it out give the same matrix as before (calibration results are
+  unchanged); a call that passed `extrinsic` explicitly needs the opposite
+  value. `seq` may be either case.
+- **`scale_matrix` with `rank`:** a `rank` larger than k + 1 now pads with
+  the identity, as `translation_matrix` does; `scaleMat` raised a
+  `ValueError` (mismatched matrix sizes).
+- **`scale_matrix` returns float32**, like the other affine matrices
+  (`scaleMat` returned float64).
+
+---
+
+## vir.comp_vision -> vir.affine, vir.image.resolution
+
+The prototype `comp_vision.py` is not a module any more: its finished
+functions joined `vir.affine` and `vir.image.resolution`, scikit-image is
+no longer needed, and the OpenCV drafts moved out.
+
+| Old | New | Arguments |
+| --- | --- | --- |
+| `hmat(t, theta, phi, psi, c, s, f)` | `vir.affine.homography_matrix(t_vec, ang, pt_c, scale, focal)` | `t` -> `t_vec`; `(phi, psi, theta)` -> `ang` (see below); `c` -> `pt_c`; `s` -> `scale`; `f` -> `focal` |
+| `warp(img, mat)` | `vir.affine.warp_homography(img, H, order=1, cval=0.0)` | `mat` -> `H`; new `order`, `cval` |
+| `sobel2d(img, mag)` | `vir.image.resolution.filter_sobel(img, magnitude)` | `mag` -> `magnitude`; any number of dimensions |
+| `hmat4` | removed: unfinished (marked not implemented, printed its matrices) | |
+| `homgraphy_mat`, `homgraphy_ma2t` (commented out) | `moved_out/comp_vision/feature_homography.py`: `homography_from_features`, `draw_feature_matches` (need OpenCV) | unchanged |
+
+### Behaviour changes
+
+- **Coordinates are (i0, i1), not (column, row):** homographies act on
+  array index order, like every image in vir. An old matrix `M` is
+  `P @ M @ P` in the new convention, where
+  `P = [[0, 1, 0], [1, 0, 0], [0, 0, 1]]`. `warp(img, M)` equals
+  `warp_homography(img, P @ M @ P)` to 1e-14.
+- **Angles are radians, and named by the new axes:** `ang = (ang0, ang1,
+  ang2)` rotates about axis 0, axis 1 and the axis out of the image, in
+  that order about fixed axes (`hmat` used degrees, despite its
+  docstring). Swapping the axes reverses each rotation's sense, so with at
+  most one tilt `hmat(theta, phi, psi)` is
+  `ang = -np.radians((phi, psi, theta))`; with both tilts the order of the
+  two tilts differs as well.
+- **`pt_c` and `t_vec` are in pixels:** `hmat` subtracted `c` and added
+  `t` after scaling by `f`, so its centre was really at `c/f` and its
+  translation `t/f`. Old `(c, t, f)` is new `pt_c = c/f`, `t_vec = t/f`,
+  with `focal` in (axis 0, axis 1) order (old `f` was (column, row)).
+  Without `f` nothing changes.
+- **`warp_homography` keeps values:** integer images return floats with
+  the same values; scikit-image's `warp` rescaled integer images to
+  [0, 1]. For float images the results are identical.
 
 ---
 
@@ -240,6 +297,8 @@ New: `plane_normalize`, `plane_to_point_normal`, `plane_from_point_normal`,
   `DSO*(cos ang, sin ang, 0)`, where `geom_circular` put it at
   `-src_iso*(cos ang, sin ang, 0)`. The new ray at `(ang, u)` is the old ray
   at `(ang + pi, -u)`. Parallel rays are unchanged.
+- With `v_arr`, the rays come in sinogram order, `(na, nv, nu, 3)` (were
+  `(na, nu, nv, 3)`), and `u_arr` must be 1-D.
 
 ---
 
@@ -289,7 +348,7 @@ lengths of a water cylinder from vir).
 
 `vir.sys_mat` is gone; the projectors live in `vir.proj`. The numbers are
 unchanged (every public function was compared with the original): only
-names, the square-geometry layout of `dd` and the items below changed.
+names, the 3-D sinogram layout and the items below changed.
 
 | Old | New | Arguments |
 |---|---|---|
@@ -310,11 +369,17 @@ names, the square-geometry layout of `dd` and the items below changed.
 
 ### Behaviour changes
 
-- **`dd_fp_square` returns `(4, nsrc_p, nsrc_z, nu, nv)`**, the layout of
-  `rd_fp_square` and of the analytic square sinograms; it used to return
-  `(nsrc_p, nsrc_z, nv, nu, 4)`. `dd_bp_square` takes the new layout and
-  raises `ValueError` for the old one. Convert old arrays with
-  `old.transpose(4, 0, 1, 3, 2)` (back: `new.transpose(1, 2, 4, 3, 0)`).
+- **3-D sinograms are `(na, nv, nu)`** (were `(na, nu, nv)`) for
+  `rd_fp_cone_3d`, `pd_fp_cone_3d`, `dd_fp_cone_3d` and the matching
+  back projectors: `sino[ia]` is a detector frame, rows `v`, columns
+  `u`. Convert old arrays with `np.swapaxes(old, 1, 2)`. The argument
+  order `(nu, nv, du, dv, su, sv)` is unchanged.
+- **The square geometry is `(4, nsrc_p, nsrc_z, nv, nu)`** for `rd` and
+  `dd`. `rd_fp_square` returned `(4, nsrc_p, nsrc_z, nu, nv)`: swap the
+  last two axes. `dd_fp_square` returned `(nsrc_p, nsrc_z, nv, nu, 4)`:
+  use `np.moveaxis(old, 4, 0)` (back: `np.moveaxis(new, 0, 4)`).
+  `dd_bp_square` raises `ValueError` for an array without 4 sides
+  first.
 - `dd_bp_cone_3d(..., upsample=k)` is the adjoint of
   `dd_fp_cone_3d(..., upsample=k)`; the old back projector had no such
   option, so the pair was not adjoint when `sample != 1`.
@@ -362,8 +427,15 @@ wrong answer.
 
 ### Behaviour changes
 
-- Square-geometry sinograms are `(4, nsrc_p, nsrc_z, nu, nv)` (were
-  `(nsrc_p, nsrc_z, nv, nu, 4)`), to match `rd` and `dd`.
+- 3-D sinograms (`sphere_sino_par_3d`, `sphere_sino_cone_3d`,
+  `polyhedron_sino_par_3d`, `polyhedron_sino_cone_3d`) and frustum
+  volumes (`sphere_volume_cone_3d`, `polyhedron_volume_cone_3d`) are
+  `(na, nv, nu)` (were `(na, nu, nv)`); `sphere_frustum_volume` and
+  `polyhedron_frustum_volume` return `(nv, nu)`, and
+  `sphere_mean_chords` takes `pt_det` as `(nv, nu, 3)` and returns
+  `(..., nv, nu)`.
+- Square-geometry sinograms are `(4, nsrc_p, nsrc_z, nv, nu)` (were
+  `(nsrc_p, nsrc_z, nv, nu, 4)`): `np.moveaxis(old, 4, 0)`.
 
 ---
 
@@ -376,7 +448,7 @@ same detector coordinate (checked for both functions below).
 | Old | New |
 |---|---|
 | `AnalyticSinoParSphere2D(S, view, xi)`, `S = (x0, y0, r, val)` | `circle_sino_par_2d((x0, y0, r), pi - view, xi, rho=val)` |
-| `AnalyticSinoParSphere3D(S, Views, Rows, Cols)` | `sphere_sino_par_3d(S, pi - Views, Cols, Rows)`, axes `(na, nu, nv)` (were `(nViews, nRows, nCols)`) |
+| `AnalyticSinoParSphere3D(S, Views, Rows, Cols)` | `sphere_sino_par_3d(S, pi - Views, Cols, Rows)`, same axes `(na, nv, nu)` |
 | `AnalyticSinoParSphere(S, Views, Cols, Rows)` | one of the two above |
 | `AnalyticSinoFanSphere(S, view, gammas, src_iso)` (curved detector) | `circle_sino_fan_2d(C, pi - view, DSD*tan(gamma), DSO, DSD)` |
 | `AnalyticSinoParEllipse(E, view, xi)` (marked untested) | `ellipse_sino_par_2d((x0, y0, a, b, theta), ...)` |
@@ -436,8 +508,9 @@ checked against analytic phantoms (values 1.0000 inside, 0 outside).
 
 ### Behaviour changes
 
-- Sinograms are `(na, nu)` in the `vir.proj` geometry (the old code took
-  `(nViews, nRows, nCols)` in its own angle convention). A curved
+- Sinograms are `(na, nu)`, and `(na, nv, nu)` for FDK, in the
+  `vir.proj` geometry (the old code took `(nViews, nRows, nCols)` in its
+  own angle convention). A curved
   detector's `du` is the arc length at DSD, so bins are `du/DSD` apart in
   angle.
 - The result is no longer multiplied by a circular mask.
@@ -478,13 +551,13 @@ and the weights `W_sino` and `W_img` are computed inside.
 
 ## vir.sinogram and vir.rot_cal -> vir.sino.rotation
 
-All sinograms in `vir.sino` are `(na, nu, nv)` (were `(nViews, nRows,
-nCols)`): pass `sino.transpose(0, 2, 1)`. File reading from
+All sinograms in `vir.sino` are `(na, nv, nu)`, the old
+`(nViews, nRows, nCols)`, so old arrays pass unchanged. File reading from
 `vir.sinogram` is in the vt section above.
 
 | Old | New | Arguments |
 |---|---|---|
-| `sinogram.cog(sino)` | `center_of_gravity(sino, u_arr=None)` | bins on axis 1 (were last) |
+| `sinogram.cog(sino)` | `center_of_gravity(sino, u_arr=None)` | bins on the last axis, as before |
 | `sinogram.sine_wave` (cos), `rot_cal.sine_wave` (sin) | `cog_sine(ang, offset, amplitude, phase)` (cos) | |
 | `sinogram.fit_sine_wave(sino, angs)` | `fit_cog_sine(sino, ang_arr, u_arr=None, ia=None)` | `ia` picks views (e.g. even ones) |
 | `sinogram.plot_fit(sino, angs)` | removed: `vt.plot_lines(ang_arr, [cog, cog_sine(ang_arr, *params[:3])])` | |
@@ -525,10 +598,10 @@ nCols)`): pass `sino.transpose(0, 2, 1)`. File reading from
 
 ## vir.sino_calibration -> vir.sino.calibration
 
-Every function gives the old result transposed to `(na, nu, nv)`, with
-the same parameter values (checked against the old code), so stored
-calibrations carry over. Matrices and centres are in the `(view, u, v)`
-index frame.
+Every function gives the old result, on the same `(na, nv, nu)` array
+with the same parameter values (checked against the old code), so stored
+calibrations carry over. Matrices and centres are in the old
+`(view, row, col)` = `(view, v, u)` index frame.
 
 | Old | New |
 |---|---|
@@ -556,13 +629,10 @@ Parameter names: `transX` -> `ax_shift`, `rZ` -> `ax_tilt`, `centerZz` and
 
 ### Behaviour changes
 
-- Outputs follow the new layout: `par_fp_misaligned` returns
-  `(na, nx, nz)` (was `(na, nz, nx)`), `helical_conjugate_pairs`
-  `(na, nu, n_int, 2)` (was `(na, n_int, nu, 2)`), the single-view
-  corrections `(nu, nv)`.
-- Centres given to `detector_matrices`, `precession_matrices` and
-  `correct_precession_view` are `(view, u, v)` (were `(view, row,
-  col)`): swap the last two values.
+- Outputs keep the old layouts: `par_fp_misaligned` returns
+  `(na, nz, nx)`, `helical_conjugate_pairs` `(na, n_int, nu, 2)`, the
+  single-view corrections `(nv, nu)`, and centres are `(view, row, col)`
+  as before.
 - `correct_misalignment` returns a new array; `calib_proj_orient` wrote
   into its input.
 - **`h2psino_calibrate` read one row too high** (it used
@@ -598,7 +668,9 @@ positions.
 
 ### Behaviour changes
 
-- Inputs and outputs are `(na, nu, nv)`.
+- Inputs and outputs are `(na, nv, nu)`, as before;
+  `helical_to_axial` and `helical_to_axial_conj` return
+  `(na_axl, n_z, nu)`, one row per slice.
 - `helical_subset` returns a cut copy of the scan and leaves `scan`
   alone; `sino_hel_subset` changed `geomH` in place.
 - `axial_to_helical` treats the last angle interval like every other one
@@ -701,6 +773,42 @@ positions.
   function took `z[iy, ix]`, stored it at `[j, i]` and failed for
   `kx != ky`.
 
+### Simulated or real data, and the new real-data functions
+
+`vir.image.resolution` is now grouped by the data it is for, and every
+docstring starts with a "Use with:" line. Nothing was renamed.
+
+- **Simulated, noiseless impulses:** `fwhm_edge`, `fwhm_1d`, `fwhm_orth`,
+  `peak_center`, `radial_profiles`, `clean_profile`, `fwhm_radii`,
+  `fwhm_surface_area`, `pad_to_peak`, `fwhm_rotated`, `fwhm_contour_2d`,
+  `mtf_radial`, and `vir.image.psf.fit_gaussian_2d`, `fit_gaussian_3d`.
+  They read widths off half-maximum crossings or fit with no background,
+  so noise and a non-zero baseline bias them.
+- **Real (noisy) data:** new, from the helical project's
+  `compare_resolution.py` (now `moved_out/helical/compare_resolution.py`,
+  rebuilt on these):
+
+| Script function | New | Notes |
+|---|---|---|
+| `find_feature(vol, smooth, border)` | `find_feature(img, smooth, border)` | `img[ix, iy(, iz)]`; returns `(ix, iy)` |
+| `background_noise(vol, cy, cx, keep_out)` | `noise_std(img, exclude=box_mask(img.shape[:2], c, keep_out))` | `exclude` may be 2-D for a volume; new `vir.image.masks.box_mask` |
+| `noise_region(vol, cy, cx, size)` | `noise_region(img, c, size, keep_out=15)` | stops `keep_out` short of the feature (see below); warns under 20 elements |
+| `acf_halfwidth(vol, axis)` | `noise_acf_halfwidth(region, axis=None, detrend="line")` | every axis by default; `detrend="mean"` is less biased on short blocks |
+| `max(1, (2 ax)^2 (2 az))` | `noise_cell_size(halfwidths)` | uses each axis's half width (the script reused x for y) |
+| `fit_gauss3d(vol, cy, cx, dz, half)` | `fit_feature_gaussian(img, c, half, half_z, d_vox, model, cell)` | 2-D or 3-D; `model="xy_z"` (the script's) or `"ortho"`; errors times `sqrt(cell)`; positions from element 0 |
+| window cut inside `fit_gauss3d` | `feature_window(img, c, half, half_z)` | returns the window and its start index |
+| `blur_difference(a, b, key)` | `blur_difference(sigma_a, err_a, sigma_b, err_b)` | arrays work too |
+
+- **Either:** `line_profiles`, `fit_ellipse`, `ellipse_points`,
+  `filter_sobel`, `blur_difference`.
+
+Differences from the script's calculations: `noise_region` could reach
+across a small volume and include the feature (a 35-pixel block on a
+60-pixel axis), which inflated the noise correlation and so the errors;
+it now stops `keep_out` short. The noise cell uses the y half width too.
+On the same data the fits are identical and the errors within a few
+percent (`verify/compare_resolution_script.py`).
+
 ---
 
 ## processing/transformation and vir.dering -> vir.image.polar, vir.image.dering
@@ -759,6 +867,34 @@ to the project that uses it.
 
 ---
 
+## New functions moved from tomo-tools
+
+Not changes to old vir code: general functions that tomo-tools kept its
+own copies of now live in vir, and tomo-tools imports them. Each gives
+the same numbers as the tomo-tools original
+(`verify/compare_tomo_tools.py`).
+
+| tomo-tools | vir |
+|---|---|
+| `recon.sharpness` | `vir.image.quality.sharpness` |
+| `consistency.slice_metrics` | `vir.image.quality.negativity`, `histogram_entropy`, `sharpness` |
+| `stripe_removal.ring_level` | `vir.image.quality.ring_level` |
+| `recon.opposed_center(sino, mode)` | `vir.sino.rotation.opposed_center(sino, ang_arr)` -> `(center, ncc, n_pairs)`; pairs found from the angles |
+| `stripe_removal.noise_sigma`, `stripe_profile`; `diagnostics.stripe_level` | `vir.sino.stripes.noise_sigma`, `stripe_profile`, `stripe_level` (also `(na, nv, nu)`) |
+| `diagnostics.mad` | `vir.robust_std` |
+| `flatfield._bp`, `_phase_shift` | `vir.image.registration.bandpass`, `phase_correlation` |
+| `flatfield.defect_mask`, `repair` | `vir.image.masks.outlier_mask`, `fill_masked` |
+| `calibration._patch_shift`, `refined_shift`, `_masked_ncc_fft` | `vir.image.registration.patch_shift`, `refined_shift`, `masked_ncc` |
+| `consistency.profile_shift` | `vir.image.registration.profile_shift` |
+| `consistency.fit_vee` | `vir.fit_vee` |
+| `calibration.peak_from_scan(ms, ncc)` | `vir.parabola_vertex(ms, 1 - ncc)` |
+| `survey._robust_fit` | `vir.huber_lstsq` |
+
+Shifts follow one rule everywhere: `s` means `b(x) ~ a(x - s)`, as
+`scipy.ndimage.shift(a, s)`, per array axis.
+
+---
+
 ## Archived, moved out and deleted files
 
 Every file of the old vir now has one of the homes below or one in the
@@ -783,8 +919,7 @@ or prints when one is missing (import the one you want explicitly).
 
 | Old | New |
 |---|---|
-| `processing/plot_helical_sampling.py` | `scripts/plot_helical_sampling.py`, ported to `vir.acq.Scan`; writes `P1_p8.pdf`, `P2_p8.pdf`, `P3_p8.pdf` to the folder you give it |
-| `processing/Example_Scripts/spectrums_examples.py` | `scripts/spectrum_example.py`, ported to `xcompy.Spectrum` (Boone120kV; the Accuray spectra moved out) |
+| `processing/Example_Scripts/spectrums_examples.py` | `scripts/examples/xcompy_spectrum.py`, ported to `xcompy.Spectrum` (Boone120kV; the Accuray spectra moved out); now plots beam hardening and checks its numbers |
 | `tv.py`, `processing/sphere_test.py`, `processing/rot_img.py` | `scripts/archive/`, as they were: they need removed modules or scikit-image |
 | second half of `images.py` (wobble phantom views) | `scripts/archive/wobble_views.py`, as it was (machine-specific paths, undefined arrays) |
 
@@ -793,6 +928,7 @@ or prints when one is missing (import the one you want explicitly).
 | Old | New |
 |---|---|
 | `processing/SIRT/sirt.py`, `sirt_test_lets.py` | `moved_out/pyramid/` (depend on `pyrm_funcs`) |
+| `processing/plot_helical_sampling.py` | `moved_out/helical/plot_helical_sampling.py`, ported to the new vir (`vir.acq.Scan`, `vir.censpace`, `vt.multiple_formatter`); writes `P1_p8.pdf`, `P2_p8.pdf`, `P3_p8.pdf` to the folder you give it |
 | `dering/0031-9155_54_12_018.pdf` | `docs/` (the reference for `vir.image.dering`) |
 
 **Deleted:**

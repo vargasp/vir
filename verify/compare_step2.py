@@ -123,6 +123,8 @@ for args, kw in [((0.3,), {}), ((0.3,), {"center": (5, 6)}),
                  (((.1, .2, .3),), {}), (((0, 0, .3),), {"center": (5, 6, 7)}),
                  (((.1, .2),), {"seq": "XYZ", "extrinsic": False})]:
     kw_new = {("pt_c" if k == "center" else k): v for k, v in kw.items()}
+    if "extrinsic" in kw_new:      # the old flag was inverted (MIGRATION)
+        kw_new["extrinsic"] = not kw_new["extrinsic"]
     res[f"rotation_matrix{args}{kw}"] = ok(na.rotation_matrix(*args, **kw_new),
                                            oa.rotateMat(*args, **kw))
 res["scale_matrix"] = ok(na.scale_matrix((2, .5), pt_c=(3, 4)),
@@ -197,11 +199,15 @@ res["ray_ends_circular par (unchanged)"] = ok(sn, so) and ok(tn, to)
 vv = np.linspace(-2, 2, 5)
 so, to = orays.geom_circular(uu, angs, "par", DetsZ=vv)
 sn, tn = ray_ends_circular(uu, angs, "par", v_arr=vv)
-res["ray_ends_circular par + v"] = ok(sn, so) and ok(tn, to)
+# new rays are (na, nv, nu, 3), the old ones (na, nu, nv, 3)
+res["ray_ends_circular par + v (axes 1, 2 swapped)"] = ok(
+    np.swapaxes(sn, 1, 2), so) and ok(np.swapaxes(tn, 1, 2), to)
 for kind, v in (("fan", None), ("fan", vv), ("cone", vv)):
     so, to = orays.geom_circular(uu, angs + np.pi, kind, src_iso=50.,
                                  det_iso=30., DetsZ=v)
     sn, tn = ray_ends_circular(-uu, angs, kind, DSO=50., DSD=80., v_arr=v)
+    if v is not None:
+        sn, tn = np.swapaxes(sn, 1, 2), np.swapaxes(tn, 1, 2)
     res[f"ray_ends_circular {kind}{'' if v is None else '+v'}: "
         "new(ang, u) == old(ang+pi, -u)"] = ok(sn, so, atol=1e-9) and \
         ok(tn, to, atol=1e-9)

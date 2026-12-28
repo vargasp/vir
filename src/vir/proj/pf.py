@@ -32,6 +32,11 @@ Gantry
     detector centre at -(DSD - DSO)*(cos ang, sin ang, 0). The detector u
     axis is (-sin ang, cos ang, 0) and v is z. Parallel-beam rays travel
     along (cos ang, sin ang, 0) through u*(-sin ang, cos ang, 0).
+Sinogram
+    2-D sino[ia, iu]; 3-D sino[ia, iv, iu], so each view sino[ia] is a
+    detector frame (rows v, columns u) as a camera stores it. The square
+    geometry is sino[k, i_sp, i_sz, iv, iu]. Arguments keep the order
+    (nu, nv, du, dv, su, sv).
 Rotated coordinates (pd, dd)
     p = -sin*x + cos*y   (along u)
     o =  cos*x + sin*y   (towards the source)
@@ -240,7 +245,7 @@ def ray_cone_3d(cos_ang, sin_ang, u, v, DSO, DSD):
 @njit(fastmath=True, cache=True)
 def dd_weight_arr(cos_ang, sin_ang, u_arr, v_arr, DSD, fan, x_drv):
     """
-    Return the distance-driven path-length weight per bin, (nu, nv).
+    Return the distance-driven path-length weight per bin, (nv, nu).
 
     The weight is |r|/|r_orth|, the path length through one slab of the
     orthogonal axis per unit voxel size, for the ray r through the bin
@@ -249,16 +254,16 @@ def dd_weight_arr(cos_ang, sin_ang, u_arr, v_arr, DSD, fan, x_drv):
     """
     nu = u_arr.size
     nv = v_arr.size
-    w = np.empty((nu, nv), dtype=np.float32)
-    for iu in range(nu):
-        for iv in range(nv):
+    w = np.empty((nv, nu), dtype=np.float32)
+    for iv in range(nv):
+        for iu in range(nu):
             if fan:
                 rx, ry, rz = ray_vec_fan(cos_ang, sin_ang, u_arr[iu],
                                          v_arr[iv], DSD)
             else:
                 rx, ry, rz = cos_ang, sin_ang, np.float32(0.0)
             r_orth = abs(ry) if x_drv else abs(rx)
-            w[iu, iv] = np.sqrt(rx*rx + ry*ry + rz*rz)/r_orth
+            w[iv, iu] = np.sqrt(rx*rx + ry*ry + rz*rz)/r_orth
     return w
 
 

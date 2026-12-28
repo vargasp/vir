@@ -1,7 +1,27 @@
 """
-Spatial resolution of impulses: full width at half maximum (FWHM) along
-axes, at any angle and in every direction, line profiles, peak location,
-ellipse fits to FWHM contours, and the radially averaged MTF.
+Spatial resolution: widths of impulses and features, peak location,
+ellipse fits to FWHM contours, the MTF, edge gradients, and the noise
+measures needed to compare resolution in real reconstructions.
+
+Which functions to use
+----------------------
+Simulated, noiseless impulses (an exact PSF, no noise, zero background):
+    fwhm_edge, fwhm_1d, fwhm_orth, peak_center, radial_profiles,
+    clean_profile, fwhm_radii, fwhm_surface_area, pad_to_peak,
+    fwhm_rotated, fwhm_contour_2d, mtf_radial; and in vir.image.psf,
+    fit_gaussian_2d and fit_gaussian_3d. They read widths straight off
+    half-maximum crossings or fit without a background, so noise and a
+    non-zero baseline bias them.
+Real (noisy) data (reconstructions of a small feature):
+    find_feature, noise_std, noise_region, noise_acf_halfwidth,
+    noise_cell_size, feature_window, fit_feature_gaussian. These smooth
+    before searching, fit a background, and scale the fit errors for
+    noise that neighbouring voxels share.
+Either:
+    line_profiles, fit_ellipse, ellipse_points, filter_sobel,
+    blur_difference.
+
+Every public function's docstring says which of these it is for.
 
 Variables
 ---------
@@ -18,17 +38,24 @@ d_pix, ang, n, pt0, pt1). Symbols used only here:
                                 semi-axes, angle of the a axis [rad]
     n_sigma           float     MTF region radius in Gaussian sigmas
     n_freq            int       FFT size for the MTF
+    c                 (2,)      feature position (ix, iy) [index units]
+    half, half_z      int       feature window half-widths [elements]
+    d_vox             (ndim,)   element size per axis [length]
+    cell              float     elements per independent noise sample
 
 Conventions
 -----------
-Positions and widths are in pixels (index units) unless d_pix is given.
-Images are img[ix, iy(, iz)]. Angles are radians.
+Positions and widths are in pixels (index units) unless d_pix or d_vox
+is given. Images are img[ix, iy(, iz)]. Angles are radians.
 """
 
 import warnings
 
 import numpy as np
-from scipy.ndimage import center_of_mass, map_coordinates, rotate
+from scipy.ndimage import (center_of_mass, gaussian_filter,
+                           gaussian_filter1d, map_coordinates, rotate,
+                           sobel)
+from scipy.optimize import curve_fit
 from scipy.spatial import ConvexHull
 
 from vir.coords import cart_to_pol, cart_to_sph, sph_to_cart
@@ -38,12 +65,14 @@ from vir.image.polar import values_on_circle
 
 
 # ----------------------------------------------------------------------------
-# FWHM of profiles
+# Simulated (noiseless) impulses: FWHM of profiles
 # ----------------------------------------------------------------------------
 def fwhm_edge(prof, frac=0.5):
     """
     Return the distance from the peak of one side of a profile to where
     it falls to frac.
+
+    Use with: simulated, noiseless impulses.
 
     Parameters
     ----------
@@ -82,6 +111,8 @@ def fwhm_1d(prof, allow_multiple_max=True, frac=0.5):
     """
     Return the full width at frac of the peak of a profile.
 
+    Use with: simulated, noiseless impulses.
+
     Parameters
     ----------
     prof : (n,) array_like
@@ -119,6 +150,8 @@ def fwhm_orth(img, allow_multiple_max=True):
     """
     Return the FWHM along each axis through the maximum of an image.
 
+    Use with: simulated, noiseless impulses.
+
     Parameters
     ----------
     img : 1-D to 3-D array_like
@@ -153,41 +186,13 @@ def fwhm_orth(img, allow_multiple_max=True):
 
 
 # ----------------------------------------------------------------------------
-# Profiles and peaks
+# Simulated (noiseless) impulses: peaks and radial profiles
 # ----------------------------------------------------------------------------
-def line_profiles(img, pt0, pt1, d_smp=1.0):
-    """
-    Return profiles of an image along lines from pt0 towards pt1.
-
-    Parameters
-    ----------
-    img : 2-D or 3-D array_like
-        Image.
-    pt0, pt1 : (..., ndim) array_like
-        Start and end points [index].
-    d_smp : float, optional
-        Sample spacing [pixels]. Default is 1.
-
-    Returns
-    -------
-    prof : (..., n) ndarray
-        Linearly interpolated values. Every profile has the samples of the
-        longest line, so shorter ones run past their end point.
-    """
-    pt0 = np.moveaxis(np.asarray(pt0, dtype=float), -1, 0)
-    pt1 = np.moveaxis(np.asarray(pt1, dtype=float), -1, 0)
-    r_vec = pt1 - pt0
-    length = np.linalg.norm(r_vec, axis=0)
-    r_hat = r_vec/length
-    n_len = int(length.max())
-    t = np.linspace(0, n_len, int(n_len/d_smp) + 1)
-    coords = np.multiply.outer(r_hat, t) + pt0[..., np.newaxis]
-    return map_coordinates(img, coords, order=1)
-
-
 def peak_center(imp, method="local"):
     """
     Return the position of the peak of an impulse.
+
+    Use with: simulated, noiseless impulses.
 
     Parameters
     ----------
@@ -228,6 +233,8 @@ def radial_profiles(imp, n_dir=1024):
     Return profiles from the peak of an impulse outwards in n_dir
     directions.
 
+    Use with: simulated, noiseless impulses.
+
     Parameters
     ----------
     imp : 2-D or 3-D array_like
@@ -263,6 +270,8 @@ def clean_profile(prof, frac=0.5):
     Return a profile normalised to a peak of 1 and cut where it first
     rises again (values after that set to 0), clipped at 0.
 
+    Use with: simulated, noiseless impulses.
+
     Parameters
     ----------
     prof : (n,) array_like
@@ -292,6 +301,8 @@ def fwhm_radii(imp, n_dir=128, frac=0.5):
     """
     Return the half width at frac in n_dir directions from the peak.
 
+    Use with: simulated, noiseless impulses.
+
     Parameters
     ----------
     imp : 2-D or 3-D array_like
@@ -318,6 +329,8 @@ def fwhm_surface_area(imp, n_dir=128):
     Return the area of the half-maximum surface of a 3-D impulse (the
     convex hull of the half-width points in n_dir directions).
 
+    Use with: simulated, noiseless impulses.
+
     Parameters
     ----------
     imp : (nx, ny, nz) array_like
@@ -336,7 +349,7 @@ def fwhm_surface_area(imp, n_dir=128):
 
 
 # ----------------------------------------------------------------------------
-# FWHM at angles
+# Simulated (noiseless) impulses: FWHM at angles
 # ----------------------------------------------------------------------------
 def _pad_amounts(n, i):
     """Return (before, after) padding that centres index i in n."""
@@ -347,6 +360,8 @@ def _pad_amounts(n, i):
 def pad_to_peak(img):
     """
     Return an image zero-padded so its maximum is at the centre.
+
+    Use with: simulated, noiseless impulses.
 
     Parameters
     ----------
@@ -366,6 +381,8 @@ def pad_to_peak(img):
 def fwhm_rotated(img, angs):
     """
     Return the axis FWHMs of an impulse rotated about its peak.
+
+    Use with: simulated, noiseless impulses.
 
     Parameters
     ----------
@@ -403,6 +420,8 @@ def fwhm_contour_2d(img, n_ang):
     Return points on the half-maximum contour of a 2-D impulse, from its
     profiles along both axes at n_ang rotations between 0 and pi/2.
 
+    Use with: simulated, noiseless impulses.
+
     Parameters
     ----------
     img : (nx, ny) array_like
@@ -435,12 +454,96 @@ def fwhm_contour_2d(img, n_ang):
 
 
 # ----------------------------------------------------------------------------
-# Ellipse fit (replaces scikit-image EllipseModel)
+# Simulated (noiseless) impulses: MTF
 # ----------------------------------------------------------------------------
+def mtf_radial(img, d_pix=1.0, n_sigma=3.0, n_freq=512, offset=True):
+    """
+    Return the radially averaged MTF of a 2-D impulse.
+
+    Use with: simulated, noiseless impulses.
+
+    Parameters
+    ----------
+    img : (nx, ny) array_like
+        Impulse.
+    d_pix : float, optional
+        Pixel size [length]. Default is 1.
+    n_sigma : float, optional
+        Radius of the impulse region, in Gaussian sigmas estimated from
+        the axis FWHMs. Default is 3.
+    n_freq : int, optional
+        FFT size (even). Default is 512.
+    offset : bool or float, optional
+        True (default) subtracts the mean of the pixels outside the
+        impulse region; a number subtracts that value; False nothing.
+
+    Returns
+    -------
+    mtf : (n_freq//2,) ndarray
+        MTF, 1 at zero frequency.
+    freq : (n_freq//2,) ndarray
+        Frequencies [cycles/length].
+    """
+    img = np.asarray(img, dtype=float)
+    sigma = max(fwhm_orth(img))/(2*np.sqrt(2*np.log(2)))
+    ic = np.unravel_index(np.argmax(img), img.shape)
+    roi = circle_mask(img.shape, n_sigma*sigma, ic)
+    if offset is True:
+        img = img - img[~roi].mean()
+    elif offset is not False:
+        img = img - offset
+
+    half = n_freq//2
+    spec = np.fft.fftshift(np.abs(np.fft.fft2(img, (n_freq, n_freq))))
+    spec = spec/spec[half, half]
+    mtf = np.empty(half)
+    mtf[0] = 1.0
+    for i in range(1, half):
+        mtf[i] = values_on_circle(spec, i, (half, half)).mean()
+    return mtf, np.fft.fftfreq(n_freq, d=d_pix)[:half]
+
+
+# ----------------------------------------------------------------------------
+# Simulated or real data: profiles, ellipses and edges
+# ----------------------------------------------------------------------------
+def line_profiles(img, pt0, pt1, d_smp=1.0):
+    """
+    Return profiles of an image along lines from pt0 towards pt1.
+
+    Use with: simulated or real data.
+
+    Parameters
+    ----------
+    img : 2-D or 3-D array_like
+        Image.
+    pt0, pt1 : (..., ndim) array_like
+        Start and end points [index].
+    d_smp : float, optional
+        Sample spacing [pixels]. Default is 1.
+
+    Returns
+    -------
+    prof : (..., n) ndarray
+        Linearly interpolated values. Every profile has the samples of the
+        longest line, so shorter ones run past their end point.
+    """
+    pt0 = np.moveaxis(np.asarray(pt0, dtype=float), -1, 0)
+    pt1 = np.moveaxis(np.asarray(pt1, dtype=float), -1, 0)
+    r_vec = pt1 - pt0
+    length = np.linalg.norm(r_vec, axis=0)
+    r_hat = r_vec/length
+    n_len = int(length.max())
+    t = np.linspace(0, n_len, int(n_len/d_smp) + 1)
+    coords = np.multiply.outer(r_hat, t) + pt0[..., np.newaxis]
+    return map_coordinates(img, coords, order=1)
+
+
 def fit_ellipse(x, y):
     """
     Return the least-squares ellipse through points (Halir and Flusser,
     "Numerically stable direct least squares fitting of ellipses", 1998).
+
+    Use with: simulated or real data.
 
     Parameters
     ----------
@@ -506,6 +609,8 @@ def ellipse_points(params, n=500):
     """
     Return n points on an ellipse.
 
+    Use with: simulated or real data.
+
     Parameters
     ----------
     params : (5,) array_like
@@ -524,49 +629,438 @@ def ellipse_points(params, n=500):
             yc + a*s*np.cos(t) + b*c*np.sin(t))
 
 
-# ----------------------------------------------------------------------------
-# MTF
-# ----------------------------------------------------------------------------
-def mtf_radial(img, d_pix=1.0, n_sigma=3.0, n_freq=512, offset=True):
+def filter_sobel(img, magnitude=True):
     """
-    Return the radially averaged MTF of a 2-D impulse.
+    Return the Sobel gradient magnitude of an image, or its gradients.
+
+    Use with: simulated or real data.
 
     Parameters
     ----------
-    img : (nx, ny) array_like
-        Impulse.
-    d_pix : float, optional
-        Pixel size [length]. Default is 1.
-    n_sigma : float, optional
-        Radius of the impulse region, in Gaussian sigmas estimated from
-        the axis FWHMs. Default is 3.
-    n_freq : int, optional
-        FFT size (even). Default is 512.
-    offset : bool or float, optional
-        True (default) subtracts the mean of the pixels outside the
-        impulse region; a number subtracts that value; False nothing.
+    img : ndarray
+        Image or volume, any number of dimensions.
+    magnitude : bool, optional
+        If True (default), return the gradient magnitude; if False, the
+        gradient along each axis.
 
     Returns
     -------
-    mtf : (n_freq//2,) ndarray
-        MTF, 1 at zero frequency.
-    freq : (n_freq//2,) ndarray
-        Frequencies [cycles/length].
+    grad : ndarray or tuple of ndarray
+        sqrt(sum of squared gradients), same shape as img; or one Sobel
+        gradient per axis, in axis order.
     """
     img = np.asarray(img, dtype=float)
-    sigma = max(fwhm_orth(img))/(2*np.sqrt(2*np.log(2)))
-    ic = np.unravel_index(np.argmax(img), img.shape)
-    roi = circle_mask(img.shape, n_sigma*sigma, ic)
-    if offset is True:
-        img = img - img[~roi].mean()
-    elif offset is not False:
-        img = img - offset
+    grads = tuple(sobel(img, axis=k) for k in range(img.ndim))
+    if not magnitude:
+        return grads
+    return np.sqrt(sum(g*g for g in grads))
 
-    half = n_freq//2
-    spec = np.fft.fftshift(np.abs(np.fft.fft2(img, (n_freq, n_freq))))
-    spec = spec/spec[half, half]
-    mtf = np.empty(half)
-    mtf[0] = 1.0
-    for i in range(1, half):
-        mtf[i] = values_on_circle(spec, i, (half, half)).mean()
-    return mtf, np.fft.fftfreq(n_freq, d=d_pix)[:half]
+
+# ----------------------------------------------------------------------------
+# Real (noisy) data: finding a feature and measuring the noise
+# ----------------------------------------------------------------------------
+def find_feature(img, smooth=1.5, border=10):
+    """
+    Return the (ix, iy) position of the brightest compact feature.
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    img : (nx, ny) or (nx, ny, nz) array_like
+        Image or volume; a volume is averaged over z first.
+    smooth : float, optional
+        Gaussian smoothing [pixels] applied before the maximum is taken, so
+        single noisy pixels do not win. Default is 1.5.
+    border : int, optional
+        Pixels at each edge that are ignored. Default is 10.
+
+    Returns
+    -------
+    ix, iy : int
+        Index of the smoothed maximum.
+
+    Raises
+    ------
+    ValueError
+        If the border leaves no pixels.
+    """
+    img = np.asarray(img, dtype=float)
+    if img.ndim == 3:
+        img = img.mean(axis=2)
+    nx, ny = img.shape
+    if 2*border >= min(nx, ny):
+        raise ValueError(f"border={border} leaves no pixels of {img.shape}")
+    sub = gaussian_filter(img, smooth)[border:nx - border, border:ny - border]
+    ix, iy = np.unravel_index(np.argmax(sub), sub.shape)
+    return int(ix) + border, int(iy) + border
+
+
+def noise_std(img, exclude=None):
+    """
+    Return the standard deviation of the elements outside a mask.
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    img : ndarray
+        Image or volume.
+    exclude : bool array_like, optional
+        True for elements to leave out (the feature). It may have fewer
+        dimensions than img: an (nx, ny) mask for an (nx, ny, nz) volume
+        leaves the same pixels out of every z slice. Default uses all.
+
+    Returns
+    -------
+    float
+        Standard deviation of the remaining elements.
+
+    Raises
+    ------
+    ValueError
+        If the mask leaves nothing.
+    """
+    img = np.asarray(img, dtype=float)
+    if exclude is None:
+        return float(img.std())
+    exclude = np.asarray(exclude, dtype=bool)
+    exclude = exclude.reshape(exclude.shape + (1,)*(img.ndim - exclude.ndim))
+    keep = np.broadcast_to(~exclude, img.shape)
+    if not keep.any():
+        raise ValueError("exclude: leaves no elements")
+    return float(img[keep].std())
+
+
+def noise_region(img, c, size=35, keep_out=15):
+    """
+    Return the corner block of an image farthest from a feature.
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    img : ndarray
+        Image or volume.
+    c : array_like
+        Feature position [index units] on the first len(c) axes (usually
+        (ix, iy)); later axes are kept whole.
+    size : int, optional
+        Largest block size along each of those axes. Default is 35.
+    keep_out : int, optional
+        The block stops this many elements short of the feature on each
+        of those axes, so it holds noise only. Default is 15.
+
+    Returns
+    -------
+    ndarray
+        A view of the block, for noise_acf_halfwidth.
+
+    Raises
+    ------
+    ValueError
+        If keep_out leaves no room for a block on some axis.
+    """
+    img = np.asarray(img)
+    sl = []
+    for k, (n, ck) in enumerate(zip(img.shape, c)):
+        ck = int(round(ck))
+        if ck > n//2:                           # feature high: low corner
+            a, b = 0, min(size, ck - keep_out)
+        else:
+            a, b = max(n - size, ck + keep_out + 1), n
+        if b - a < 2:
+            raise ValueError(f"axis {k}: no room for a noise block "
+                             f"{keep_out} from c = {ck} (n = {n})")
+        if b - a < 20:
+            warnings.warn(f"axis {k}: noise block is only {b - a} elements;"
+                          " noise_acf_halfwidth will be biased low")
+        sl.append(slice(a, b))
+    return img[tuple(sl)]
+
+
+def noise_acf_halfwidth(region, axis=None, detrend="line"):
+    """
+    Return the half width at half height of the noise autocorrelation.
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    region : ndarray
+        Noise only (no feature), e.g. from noise_region.
+    axis : int, optional
+        Axis to measure. Default measures every axis.
+    detrend : {"line", "mean"}, optional
+        "line" (default) removes the mean of every line along the axis, so
+        slow trends (cupping, drift) do not count as correlation; "mean"
+        removes only the block's mean, which is less biased on short
+        blocks but counts trends.
+
+    Returns
+    -------
+    float or (ndim,) ndarray
+        Lag [samples] at which the autocorrelation, averaged over the other
+        axes, falls to 0.5 (linear interpolation between lags). White noise
+        gives 0.5; noise smoothed by a Gaussian of sigma s gives about
+        1.67 s. Returns the axis length if it never falls to 0.5.
+
+    Notes
+    -----
+    Removing a mean makes the estimate low on short lines: for noise
+    smoothed by a Gaussian of sigma 1, "line" gives about 1.2, 1.5 and 1.6
+    on lines of 12, 35 and 70 samples instead of 1.67 ("mean": 1.4, 1.6,
+    1.65). Use blocks of at least about 30 samples where possible.
+    """
+    region = np.asarray(region, dtype=float)
+    if detrend not in ("line", "mean"):
+        raise ValueError(f"detrend: expected 'line' or 'mean', got "
+                         f"{detrend!r}")
+    if axis is None:
+        return np.array([noise_acf_halfwidth(region, k, detrend)
+                         for k in range(region.ndim)])
+    if detrend == "line":
+        v = region - region.mean(axis=axis, keepdims=True)
+    else:
+        v = region - region.mean()
+    n = v.shape[axis]
+    f = np.fft.rfft(v, n=2*n, axis=axis)                 # zero-padded
+    ac = np.fft.irfft(np.abs(f)**2, axis=axis)
+    ac = np.take(ac, range(n), axis=axis)
+    ac = ac.mean(axis=tuple(k for k in range(v.ndim) if k != axis))
+    ac /= ac[0]
+    j = int(np.argmax(ac < 0.5))
+    if j == 0:
+        return float(n)
+    return float((j - 1) + (ac[j - 1] - 0.5)/(ac[j - 1] - ac[j]))
+
+
+def noise_cell_size(halfwidths):
+    """
+    Return the number of elements per independent noise sample.
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    halfwidths : array_like
+        Noise autocorrelation half widths [samples], one per axis, from
+        noise_acf_halfwidth.
+
+    Returns
+    -------
+    float
+        prod(2*halfwidths), at least 1. A least-squares fit treats every
+        element as independent; multiply its standard errors by
+        sqrt(cell) when neighbouring elements share noise.
+    """
+    return float(max(1.0, np.prod(2.0*np.asarray(halfwidths, dtype=float))))
+
+
+# ----------------------------------------------------------------------------
+# Real (noisy) data: Gaussian fit to a compact feature
+# ----------------------------------------------------------------------------
+def feature_window(img, c, half=12, half_z=None):
+    """
+    Return the block of an image around a feature, and where it sits.
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    img : (nx, ny) or (nx, ny, nz) array_like
+        Image or volume.
+    c : (2,) array_like of int
+        Feature position (ix, iy).
+    half : int, optional
+        Half-width in x and y [pixels]. Default is 12.
+    half_z : int, optional
+        Half-width in z around nz//2. Default keeps all of z.
+
+    Returns
+    -------
+    window : ndarray
+        img[ix - half:ix + half + 1, iy - half:iy + half + 1(, z range)].
+    start : tuple of int
+        Index of the window's first element in img.
+
+    Raises
+    ------
+    ValueError
+        If the window does not fit inside the image.
+    """
+    img = np.asarray(img)
+    ix, iy = (int(round(v)) for v in c)
+    start = [ix - half, iy - half]
+    stop = [ix + half + 1, iy + half + 1]
+    if img.ndim == 3:
+        nz = img.shape[2]
+        if half_z is None:
+            start.append(0)
+            stop.append(nz)
+        else:
+            start.append(nz//2 - half_z)
+            stop.append(nz//2 + half_z + 1)
+    if any(a < 0 for a in start) or any(b > n for b, n in zip(stop,
+                                                               img.shape)):
+        raise ValueError(f"window {start} to {stop} leaves image "
+                         f"{img.shape}; move c or reduce half")
+    sl = tuple(slice(a, b) for a, b in zip(start, stop))
+    return img[sl], tuple(start)
+
+
+def _feature_model(ndim, model):
+    """Return the parameter names and model function for a feature fit."""
+    if ndim == 2:
+        names = {"xy_z": ("amp", "x0", "y0", "sigma_xy", "bg"),
+                 "ortho": ("amp", "x0", "y0", "sigma_x", "sigma_y", "bg")}
+    else:
+        names = {"xy_z": ("amp", "x0", "y0", "z0", "sigma_xy", "sigma_z",
+                          "bg"),
+                 "ortho": ("amp", "x0", "y0", "z0", "sigma_x", "sigma_y",
+                           "sigma_z", "bg")}
+    if model not in names:
+        raise ValueError(f"model: expected 'xy_z' or 'ortho', got {model!r}")
+    names = names[model]
+
+    def f(coords, *p):
+        amp, mu, bg = p[0], p[1:1 + ndim], p[-1]
+        sig = p[1 + ndim:-1]
+        if model == "xy_z":                       # one sigma for x and y
+            sig = (sig[0], sig[0]) + tuple(sig[1:])
+        arg = sum((x - m)**2/(2*s**2) for x, m, s in zip(coords, mu, sig))
+        return amp*np.exp(-arg) + bg
+
+    return names, f
+
+
+def fit_feature_gaussian(img, c, half=12, half_z=None, d_vox=1.0,
+                         model="xy_z", cell=1.0):
+    """
+    Fit an axis-aligned Gaussian plus a constant background to a feature.
+
+    Use with: real (noisy) data, such as a small particle in a
+    reconstruction. For noiseless simulated impulses with no background,
+    vir.image.psf.fit_gaussian_2d and fit_gaussian_3d fit a rotated
+    Gaussian instead.
+
+    Parameters
+    ----------
+    img : (nx, ny) or (nx, ny, nz) array_like
+        Image or volume containing the feature.
+    c : (2,) array_like of int
+        Approximate feature position (ix, iy), e.g. from find_feature.
+    half : int, optional
+        Half-width of the fitted window in x and y [pixels]. Default 12.
+    half_z : int, optional
+        Half-width in z around nz//2. Default fits all of z.
+    d_vox : float or array_like, optional
+        Element size per axis [length]; positions and widths are returned
+        in these units. Default is 1 (index units).
+    model : {"xy_z", "ortho"}, optional
+        "xy_z" (default): one sigma for x and y and, in 3-D, one for z.
+        "ortho": a sigma per axis.
+    cell : float, optional
+        Elements per independent noise sample (noise_cell_size); the
+        standard errors are multiplied by sqrt(cell). Default is 1.
+
+    Returns
+    -------
+    params : ndarray
+        Fitted values, in the order of names.
+    err : ndarray
+        Standard errors from the fit covariance, times sqrt(cell).
+    names : tuple of str
+        ("amp", "x0", "y0", ["z0",] "sigma_xy" or "sigma_x", "sigma_y",
+        ["sigma_z",] "bg"). Positions are measured from element 0 of img,
+        x0 = ix*dx; sigmas are the observed widths (object times PSF).
+
+    Raises
+    ------
+    ValueError
+        If img is not 2-D or 3-D, the model is unknown or the window does
+        not fit inside the image.
+
+    Notes
+    -----
+    Each volume gets its own centre, so shifts between volumes do not bias
+    the widths, and the background term keeps a non-zero baseline from
+    widening them. Fitting is bounded: the centre stays within half/2 of
+    c in x and y and inside the window in z; sigmas stay between 0.3
+    elements and half/2 (x, y) or the window length (z).
+    """
+    img = np.asarray(img, dtype=float)
+    if img.ndim not in (2, 3):
+        raise ValueError(f"img: expected 2-D or 3-D, got shape {img.shape}")
+    ndim = img.ndim
+    d = np.broadcast_to(np.asarray(d_vox, dtype=float), (ndim,))
+    names, f = _feature_model(ndim, model)
+
+    w, start = feature_window(img, c, half, half_z)
+    coords = [(start[k] + np.arange(w.shape[k]))*d[k] for k in range(ndim)]
+    grid = np.meshgrid(*coords, indexing="ij")
+    flat = np.array([g.ravel() for g in grid])
+
+    bg0 = float(np.median(w))
+    ctr = [coords[0][half], coords[1][half]]
+    lo = [0.0, ctr[0] - half/2*d[0], ctr[1] - half/2*d[1]]
+    hi = [np.inf, ctr[0] + half/2*d[0], ctr[1] + half/2*d[1]]
+    p0 = [float(w.max()) - bg0] + ctr
+    if ndim == 3:
+        # z start: peak of the smoothed profile through the centre
+        prof = w[half - 2:half + 3, half - 2:half + 3].mean(axis=(0, 1))
+        p0.append(float(coords[2][np.argmax(gaussian_filter1d(prof, 5))]))
+        lo.append(float(coords[2][0]))
+        hi.append(float(coords[2][-1]))
+    n_sig = len(names) - len(p0) - 1
+    sig_axes = ([0] if model == "xy_z" else [0, 1])
+    if ndim == 3:
+        sig_axes.append(2)
+    for k in sig_axes[:n_sig]:
+        span = w.shape[k]*d[k]
+        p0.append(1.5*d[k])
+        lo.append(0.3*d[k])
+        hi.append(half/2*d[k] if k < 2 else span)
+    p0.append(bg0)
+    lo.append(-np.inf)
+    hi.append(np.inf)
+    p0 = np.clip(p0, np.nextafter(lo, np.inf), np.nextafter(hi, -np.inf))
+
+    params, cov = curve_fit(f, flat, w.ravel(), p0=p0, bounds=(lo, hi))
+    err = np.sqrt(np.diag(cov))*np.sqrt(cell)
+    return params, err, names
+
+
+def blur_difference(sigma_a, err_a, sigma_b, err_b):
+    """
+    Return the extra blur of b relative to a, sigma_b^2 - sigma_a^2.
+
+    Use with: simulated or real data.
+
+    Parameters
+    ----------
+    sigma_a, err_a, sigma_b, err_b : float or array_like
+        Observed Gaussian widths of the same object in two images and their
+        standard errors (e.g. from fit_feature_gaussian).
+
+    Returns
+    -------
+    d_sigma2 : float or ndarray
+        sigma_b^2 - sigma_a^2: positive when b is blurrier. Widths add in
+        quadrature, so the object's own size cancels and this is the
+        variance of the extra blur.
+    err : float or ndarray
+        Its standard error, 2*hypot(sigma_b*err_b, sigma_a*err_a).
+
+    Notes
+    -----
+    A difference is significant when |d_sigma2| > 2*err; the smallest
+    extra blur the data can detect has sigma of about sqrt(2*err).
+    """
+    sa, sb = np.asarray(sigma_a, float), np.asarray(sigma_b, float)
+    ea, eb = np.asarray(err_a, float), np.asarray(err_b, float)
+    d2 = sb**2 - sa**2
+    e2 = 2.0*np.hypot(sb*eb, sa*ea)
+    if d2.ndim == 0:
+        return float(d2), float(e2)
+    return d2, e2

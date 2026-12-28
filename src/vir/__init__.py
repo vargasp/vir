@@ -17,8 +17,8 @@ needs only numpy.
 
 Modules
 -------
-core            array utilities, sampling and polyfit2d (exported at
-                the top level)
+core            array utilities, sampling and fits (exported at the top
+                level)
 analytic_geom   analytic shapes: intersections, solid angles, etendue
 coords          Cartesian, polar and spherical coordinates
 affine          affine transformations and resampling
@@ -38,14 +38,18 @@ in MIGRATION.md next to this file.
 
 import importlib
 
-from vir.core import (as_vector, boundspace, censpace, polyfit2d, rebin,
-                      sample_circle, sample_sphere)
+__version__ = "0.2.0"          # keep equal to pyproject.toml
+
+from vir.core import (as_vector, boundspace, censpace, fit_vee,
+                      huber_lstsq, parabola_vertex, polyfit2d, rebin,
+                      robust_std, sample_circle, sample_sphere)
 
 _MODULES = ("core", "analytic_geom", "coords", "affine", "acq", "proj",
             "recon", "sino", "image", "phantoms")
 
-__all__ = ["as_vector", "rebin", "censpace", "boundspace", "sample_circle",
-           "sample_sphere", "polyfit2d", *_MODULES]
+__all__ = ["as_vector", "rebin", "robust_std", "censpace", "boundspace",
+           "sample_circle", "sample_sphere", "polyfit2d", "huber_lstsq",
+           "parabola_vertex", "fit_vee", *_MODULES]
 
 
 def __getattr__(name):

@@ -277,6 +277,11 @@ def fit_gaussian_2d(x_arr, y_arr, imp):
     """
     Fit gaussian_2d to an impulse.
 
+    Use with: simulated, noiseless impulses. The model has no background
+    term and the covariance treats every element as independent; for a
+    feature in a real reconstruction use
+    vir.image.resolution.fit_feature_gaussian.
+
     Parameters
     ----------
     x_arr, y_arr : (nx,), (ny,) array_like
@@ -306,6 +311,11 @@ def fit_gaussian_2d(x_arr, y_arr, imp):
 def fit_gaussian_3d(x_arr, y_arr, z_arr, imp):
     """
     Fit gaussian_3d to an impulse.
+
+    Use with: simulated, noiseless impulses. The model has no background
+    term and the covariance treats every element as independent; for a
+    feature in a real reconstruction use
+    vir.image.resolution.fit_feature_gaussian.
 
     Parameters
     ----------

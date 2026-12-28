@@ -524,20 +524,27 @@ def ray_ends_circular(u_arr, ang_arr, kind="par", DSO=None, DSD=None,
     -------
     pt_src, pt_trg : ndarray
         Ray start and end points [length], shape
-        ang_arr.shape + u_arr.shape (+ v_arr.shape) + (3,).
+        ang_arr.shape + u_arr.shape + (3,), or with v_arr
+        ang_arr.shape + (nv, nu, 3), the sinogram order.
 
     Raises
     ------
     ValueError
-        For an unknown kind, or missing DSO, DSD or v_arr.
+        For an unknown kind, missing DSO, DSD or v_arr, or a 2-D u_arr
+        with v_arr.
     """
     u_arr = np.asarray(u_arr, dtype=float)
     ang_arr = np.asarray(ang_arr, dtype=float)
     if v_arr is not None:
         v_arr = np.asarray(v_arr, dtype=float)
-        u = u_arr[:, np.newaxis]
+        if u_arr.ndim != 1 or v_arr.ndim != 1:
+            raise ValueError("u_arr and v_arr: expected 1-D arrays when "
+                             "v_arr is given")
+        u = u_arr[np.newaxis, :]
+        v = v_arr[:, np.newaxis]
     else:
         u = u_arr
+        v = None
 
     if kind in ("fan", "cone"):
         if DSO is None or DSD is None:
@@ -547,19 +554,19 @@ def ray_ends_circular(u_arr, ang_arr, kind="par", DSO=None, DSD=None,
         # Source on +x and detector on -x before rotation (vir.proj gantry)
         x_src, x_trg = DSO, -(DSD - DSO)
         u_src, u_trg = 0.0, u
-        z_trg = 0.0 if v_arr is None else v_arr
-        z_src = 0.0 if (kind == "cone" or v_arr is None) else v_arr
+        z_trg = 0.0 if v is None else v
+        z_src = 0.0 if (kind == "cone" or v is None) else v
     elif kind == "par":
         reach = 100.0*np.max(np.abs(u_arr))
         x_src = -reach if DSO is None else -DSO
         x_trg = reach if DSD is None else DSD - (DSO or 0.0)
         u_src = u_trg = u
-        z_src = z_trg = 0.0 if v_arr is None else v_arr
+        z_src = z_trg = 0.0 if v is None else v
     else:
         raise ValueError(f"kind: expected 'par', 'fan' or 'cone', got "
                          f"{kind!r}")
 
-    det_shape = u_arr.shape + (() if v_arr is None else v_arr.shape)
+    det_shape = u_arr.shape if v is None else v_arr.shape + u_arr.shape
     shape = ang_arr.shape + det_shape
 
     # Rotate the local (x, u) frame by each angle, broadcast over the bins

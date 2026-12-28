@@ -37,6 +37,7 @@ DEST = {
     "affine_transforms.py": S + "affine.py",
     "analytic_geom.py": S + "analytic_geom.py",
     "blur.py": "deleted",
+    "comp_vision.py": S + "affine.py",  # not in the uploaded vir folder
     "core/__init__.py": S + "__init__.py",
     "core/core_funcs.py": S + "core.py",
     "deprecated/__init__.py": D + "__init__.py",
@@ -60,7 +61,7 @@ DEST = {
     "mpct.py": D + "mpct.py",
     "phantoms.py": S + "phantoms.py",
     "processing/Example_Scripts/spectrums_examples.py":
-        "scripts/spectrum_example.py",
+        "scripts/examples/xcompy_spectrum.py",
     "processing/P1_p8.pdf": "deleted",
     "processing/P2_p8.pdf": "deleted",
     "processing/P3_p8.pdf": "deleted",
@@ -70,7 +71,8 @@ DEST = {
     "processing/filt2.py": "deleted",
     "processing/geom.py": "deleted",
     "processing/image_analysis.py": S + "image/resolution.py",
-    "processing/plot_helical_sampling.py": "scripts/plot_helical_sampling.py",
+    "processing/plot_helical_sampling.py":
+        "moved_out/helical/plot_helical_sampling.py",
     "processing/proj2.py": D + "proj2.py",
     "processing/reconstruction.py": S + "recon/fbp.py",
     "processing/rot_img.py": "scripts/archive/rot_img.py",

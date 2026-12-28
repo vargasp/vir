@@ -52,7 +52,7 @@ one (`n_lets`, `d_pix`, `n_iter`).
 | Symbol | Meaning | Shape or unit |
 |---|---|---|
 | `img` | image or volume | `(nx, ny)` or `(nx, ny, nz)` |
-| `sino` | sinogram | `(na, nu)` or `(na, nu, nv)` |
+| `sino` | sinogram | `(na, nu)` or `(na, nv, nu)` |
 | `x`, `y`, `z` | Cartesian coordinates | length |
 | `nx`, `ny`, `nz`; `dx`, `dy`, `dz` | image size; voxel size per axis | count; length |
 | `d_pix` | voxel size when isotropic | length |
@@ -80,8 +80,17 @@ transpose before another can use its output.
   origin. Voxel centres are `vir.censpace(nx, d_pix)`, edges
   `vir.boundspace(nx, d_pix)`. In index units the centre of an axis is at
   `(n - 1)/2`.
-- **Sinograms:** `(na, nu)` in 2-D and `(na, nu, nv)` in 3-D.
-- **Square (translational) geometry:** `(4, nsrc_p, nsrc_z, nu, nv)` for
+- **Display:** images are drawn and written as pictures with x across
+  (left to right) and y up (bottom to top), like Cartesian axes:
+  `vt.plot_image(img)` does this for `img[ix, iy]`. TIFF files hold data
+  and are not reoriented.
+- **Sinograms:** `(na, nu)` in 2-D and `(na, nv, nu)` in 3-D: each view
+  `sino[ia]` is a detector frame, rows `v` and columns `u`, as a camera
+  stores it and as tomopy and ASTRA order a frame. Anything else per
+  detector bin (weights, ray end points, frustum volumes) uses the same
+  `(nv, nu)` order. Function arguments keep the order
+  `(nu, nv, du, dv, su, sv)`.
+- **Square (translational) geometry:** `(4, nsrc_p, nsrc_z, nv, nu)` for
   `rd`, `dd` and `analytic_sino`.
 - **Gantry:** the source sits at `DSO*(cos ang, sin ang, 0)` and the
   detector centre opposite it. The `u` axis is `(-sin ang, cos ang)` and

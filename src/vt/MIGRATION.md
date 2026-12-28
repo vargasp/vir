@@ -7,10 +7,35 @@ without raising an error.
 
 No compatibility aliases are kept: an old name raises `AttributeError`.
 
+- [Images are drawn with x across and y up](#images-are-drawn-with-x-across-and-y-up)
 - [Settings changed on import (removed)](#settings-changed-on-import-removed)
 - [Plots (`vt.plot`)](#plots-vtplot)
 - [Files (`vt.files`)](#files-vtfiles)
 - [Ticks and numbers (`vt.ticks`)](#ticks-and-numbers-vtticks)
+
+## Images are drawn with x across and y up
+
+vt now draws images the way vir indexes them, `img[ix, iy]`, like
+Cartesian axes: **axis 0 (x) runs left to right and axis 1 (y) bottom to
+top**, so a positive angle turns counterclockwise. The old functions drew
+an array as rows by columns (axis 0 up the page), as matplotlib's `imshow`
+does.
+
+- **`plot_image` and `plot_image_grid`** draw `img.T` with
+  `origin="lower"`. An image that looked right before now appears
+  transposed: pass `img.T` to get the old picture, or better, store the
+  image as `[ix, iy]`. `extent` is `(x_min, x_max, y_min, y_max)`.
+  `plot_binned_image` already drew this way.
+- **`add_scale_bar`** takes `img` as `(nx, ny)`; the bar stays in the
+  lower right and is `n_pix` long along x.
+- **`write_png` and `write_gif`** store `img[ix, iy]` so an image viewer
+  shows x across and y up, matching `plot_image`. Before, they wrote the
+  array as rows by columns with row 0 at the top; `write_png(img[::-1].T)`
+  writes the same file as the old `save_png(img)`. To write an array
+  exactly as stored, use `write_tiff`, which is unchanged: TIFF files hold
+  data and are never reoriented, and `read_tiff` returns them as stored.
+- **New:** `plot_image(..., ax=ax)` draws into existing axes, for figures
+  with several panels; it then neither shows nor saves.
 
 ## Settings changed on import (removed)
 
@@ -56,6 +81,13 @@ or `Path`; ".png" is added when it has no suffix).
 - **`CreateMotif` failed without titles** (`titles=""`); titles are optional.
 - **`imshow(xlim=, ylim=)` relabelled the ticks** with an off-by-one on the
   y axis; use `extent`, which places the ticks exactly.
+- **`plot_lines` error bars** take one column per line (`err` of shape
+  `(n, n_lines)`, or shared as before) and are drawn in each line's colour
+  with its marker (default "o"); `CreatePlot` drew every line's bars in
+  red from one shared `err`.
+- **New:** `plot_lines(..., ax=ax)` draws into existing axes, so data
+  points and fitted curves of different lengths can share a graph; it
+  then neither shows nor saves.
 
 ## Files (`vt.files`)
 

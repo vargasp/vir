@@ -15,7 +15,7 @@ analytic_sino   exact sinograms of circles, ellipses, spheres and convex
                 polyhedra (the voxelised shapes are in vir.phantoms)
 
 All projectors share one geometry (see pf): image img[ix, iy(, iz)]
-centred on the origin; sinogram (na, nu) or (na, nu, nv); source at
+centred on the origin; sinogram (na, nu) or (na, nv, nu); source at
 DSO*(cos ang, sin ang, 0); detector u axis (-sin ang, cos ang, 0).
 
 numba is optional. Without it the projectors run as plain Python, which

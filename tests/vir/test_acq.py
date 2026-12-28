@@ -81,6 +81,18 @@ def test_cone_requires_v_arr():
         ray_ends_circular([0.0], [0.0], "cone", DSO=1.0, DSD=2.0)
 
 
+def test_cone_rays_in_sinogram_order():
+    u_arr, v_arr = np.linspace(-2, 2, 5), np.linspace(-1, 1, 3)
+    _, pt_trg = ray_ends_circular(u_arr, [0.0, 1.0], "cone", DSO=50.0,
+                                  DSD=80.0, v_arr=v_arr)
+    assert pt_trg.shape == (2, 3, 5, 3)                 # (na, nv, nu, 3)
+    assert np.allclose(pt_trg[0, :, 0, 2], v_arr)       # rows are z
+    assert np.allclose(pt_trg[0, 0, :, 1], u_arr)       # u is +y at 0
+    with pytest.raises(ValueError, match="1-D"):
+        ray_ends_circular(np.zeros((5, 2)), [0.0], "cone", DSO=50.0,
+                          DSD=80.0, v_arr=v_arr)
+
+
 def test_square_ring_shapes_and_sides():
     pt_src, pt_trg = ray_ends_square(np.linspace(-1, 1, 5), 3.0,
                                      np.linspace(0.2, 1.2, 4))

@@ -21,8 +21,20 @@ has its own notes, with old and new names and, most important, the
 2. Look the old module up in the table below, then the old name in that
    package's notes.
 3. Read the behaviour changes for every module you use, even where the
-   code runs: the sinogram axis order, `[ix, iy]` image indexing, radians
-   and several bug fixes change numbers silently.
+   code runs: the projectors' sinogram axis order, `[ix, iy]` image
+   indexing, radians and several bug fixes change numbers silently, and
+   vt now draws and writes images with x across and y up.
+
+### Code written against the first reset package
+
+The first reset package (December 2026) ordered 3-D sinograms
+`(na, nu, nv)`. They are now `(na, nv, nu)` everywhere in vir, the
+square geometry `(4, nsrc_p, nsrc_z, nv, nu)`, cone rays from
+`vir.acq.ray_ends_circular` `(na, nv, nu, 3)`, and the calibration
+matrices and centres `(view, v, u)`. Code that indexed `sino[:, :, iv]`
+needs `sino[:, iv, :]`; arrays saved from that package convert with
+`np.swapaxes(sino, -1, -2)`. Function arguments did not change. 2-D
+sinograms `(na, nu)` are unaffected.
 
 ## Where each old vir file went
 
@@ -35,6 +47,7 @@ The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
 | `affine_transforms.py` | `vir.affine` |
 | `analytic_geom.py` | `vir.analytic_geom` |
 | `blur.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
+| `comp_vision.py` | `vir.affine` (homographies, warping), `vir.image.resolution` (Sobel); OpenCV drafts to `moved_out/comp_vision/` |
 | `core/__init__.py` | `vir` |
 | `core/core_funcs.py` | `vir.core`, `vir.coords`, `vir.acq`, `vir.image.masks` |
 | `deprecated/__init__.py` | `vir/deprecated/__init__.py` (archived) |
@@ -57,7 +70,7 @@ The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
 | `iter/sirt_numba.py` | `vir.recon.sirt` |
 | `mpct.py` | `vir/deprecated/mpct.py` (archived) |
 | `phantoms.py` | `vir.phantoms`; Derenzo phantom to `moved_out/derenzo/` |
-| `processing/Example_Scripts/spectrums_examples.py` | `scripts/spectrum_example.py` |
+| `processing/Example_Scripts/spectrums_examples.py` | `scripts/examples/xcompy_spectrum.py` |
 | `processing/P1_p8.pdf` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
 | `processing/P2_p8.pdf` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
 | `processing/P3_p8.pdf` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
@@ -67,7 +80,7 @@ The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
 | `processing/filt2.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
 | `processing/geom.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
 | `processing/image_analysis.py` | `vir.image.resolution`, `vir.image.masks`, `vir.image.polar`, `vir.polyfit2d` |
-| `processing/plot_helical_sampling.py` | `scripts/plot_helical_sampling.py` |
+| `processing/plot_helical_sampling.py` | `moved_out/helical/plot_helical_sampling.py`, ported to the new vir |
 | `processing/proj2.py` | `vir/deprecated/proj2.py` (archived); fan-beam backprojectors to `vir.recon.fbp` |
 | `processing/reconstruction.py` | `vir.recon.fbp` |
 | `processing/rot_img.py` | `scripts/archive/rot_img.py` |
@@ -97,7 +110,7 @@ Files outside the packages:
 - `scripts/`: runnable example scripts; `scripts/archive/` keeps old
   scratch scripts that need removed modules (see `scripts/README.md`).
 - `moved_out/`: project-specific code that left the library, one folder
-  per project (`pyramid/`, `derenzo/`). Move each into its project.
+  per project (`pyramid/`, `derenzo/`, `helical/`, `comp_vision/`). Move each into its project.
 - `docs/`: reference papers.
 - `verify/`: the scripts that compared the new code with the old code
   during the reset. They need the old sources and can be deleted once you

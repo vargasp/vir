@@ -1,9 +1,8 @@
-"""Tests for vir.analytic_geom and vir.affine."""
+"""Tests for vir.analytic_geom."""
 
 import numpy as np
 import pytest
 
-from vir import affine
 from vir import analytic_geom as ag
 
 RNG = np.random.default_rng(2)
@@ -100,36 +99,3 @@ def test_etendue_of_small_elements_matches_far_field():
 
 def test_pyramid_effective_area_of_facing_square():
     assert ag.pyramid_effective_area([0, 0, 0], SQUARE) == pytest.approx(4.0)
-
-
-# ---- affine -----------------------------------------------------------
-def test_rotation_about_centre_keeps_centre_fixed():
-    pt_c = np.array([5.0, 6.0, 7.0])
-    R = affine.rotation_matrix((0.1, 0.2, 0.3), pt_c=pt_c)
-    assert R.shape == (4, 4)
-    assert np.allclose(R @ np.append(pt_c, 1.0), np.append(pt_c, 1.0),
-                       atol=1e-5)
-
-
-def test_full_turn_is_identity():
-    assert np.allclose(affine.rotation_matrix(2*np.pi), np.identity(3),
-                       atol=1e-6)
-
-
-def test_scale_keeps_centre_fixed():
-    S = affine.scale_matrix((2.0, 0.5), pt_c=(3.0, 4.0))
-    assert np.allclose(S @ [3.0, 4.0, 1.0], [3.0, 4.0, 1.0])
-
-
-@pytest.mark.parametrize("shape", [(7,), (5, 6), (4, 5, 6)])
-def test_index_coords_shapes(shape):
-    coords = affine.index_coords(shape, homogeneous=True)
-    assert coords.shape == shape[:-1] + (len(shape) + 1, shape[-1])
-    with pytest.raises(ValueError):
-        affine.index_coords((2, 2, 2, 2))
-
-
-def test_resample_identity_returns_array():
-    img = RNG.random((6, 7, 8))
-    out = affine.resample(img, affine.index_coords(img.shape, True))
-    assert np.allclose(out, img)

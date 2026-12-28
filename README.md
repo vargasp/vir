@@ -28,8 +28,9 @@ vir/
 │   │   ├── phantoms.py
 │   │   ├── proj/         projectors: rd, pd, dd, pf, analytic_sino
 │   │   ├── recon/        filtration, fbp, sirt
-│   │   ├── sino/         rotation, calibration, helical
-│   │   ├── image/        masks, psf, resolution, polar, dering
+│   │   ├── sino/         rotation, calibration, helical, stripes
+│   │   ├── image/        masks, psf, resolution, polar, dering,
+│   │   │                 registration, quality
 │   │   ├── deprecated/   archived projectors (never imported by vir)
 │   │   └── MIGRATION.md
 │   ├── vt/               plot.py, files.py, ticks.py
@@ -37,7 +38,8 @@ vir/
 │   └── xcompy/           attenuation.py, spectrum.py, beamhard.py,
 │                         line_ints.py, data/
 ├── tests/                one folder per package
-├── scripts/              example scripts (archive/ for old scratch)
+├── scripts/              examples/ (figures + checks), run_examples.py,
+│                         archive/ for old scratch
 ├── docs/                 STYLE.md and reference papers
 ├── data/
 └── notebooks/
@@ -48,7 +50,8 @@ vir/
 - `src/vir/`, `src/vt/`, `src/vos/`, `src/xcompy/`: importable library
   code
 - `tests/`: automated tests for the libraries
-- `scripts/`: runnable examples that use the libraries
+- `scripts/`: example scripts that draw figures explaining a module and
+  check the numbers behind them, and other scripts that use the libraries
   (see `scripts/README.md`)
 - `docs/`: the style guide (`STYLE.md`) and reference papers for the
   methods
@@ -101,6 +104,18 @@ pytest
 
 Tests that need numba are skipped when it is not installed.
 
+The example scripts, one per module, are a second, visual check: each
+draws figures explaining its module (conventions, geometry, what the
+results look like) and checks the numbers behind them. They are not part
+of pytest; run them all after a change (about a minute) and look at the
+figures:
+
+```bash
+python scripts/run_examples.py figures
+```
+
+Each prints its checks and exits with status 1 if one fails.
+
 ## Quick start
 
 ```python
@@ -139,8 +154,13 @@ The full style guide is [`docs/STYLE.md`](docs/STYLE.md); the essentials:
   (`d_pix`, `du`), shifts with `s` (`su`), arrays end in `_arr`
   (`ang_arr`, `u_arr`). Source-to-origin and source-to-detector distances
   are `DSO` and `DSD`.
-- **Axes:** images are `[ix, iy, iz]`; sinograms are `(na, nu, nv)`
-  (view, detector column, detector row).
+- **Axes:** images are `[ix, iy, iz]`; sinograms are `(na, nv, nu)`
+  (view, detector row, detector column), so each view is a detector
+  frame as a camera stores it (the order of tomopy and of ASTRA's
+  detector frames). vt draws images like Cartesian axes, x across and y
+  up (`vt.plot_image(img)` shows `img[ix, iy]` that way; pass
+  `sino[ia].T` to draw a frame with u across and v up), and writes PNG
+  and GIF files the same way.
 - **Units:** angles in radians, energies in keV, lengths in the caller's
   unit (stated in each docstring).
 - **Style:** numpy-style docstrings, lines of 79 characters or fewer,
@@ -194,6 +214,13 @@ Then project code can import it like:
 import vir
 import vt
 ```
+
+tomo-tools, the out-of-core pipeline for large volumes, works this way:
+it depends on vir (pinned version), meets vir's conventions in its
+`vir_bridge.py`, imports general functions from vir instead of keeping
+copies, and tests its streamed versions against their vir twins. New
+methods are developed in vir, on small volumes or a few slices, and move
+to tomo-tools when they settle.
 
 ## Notebook imports
 

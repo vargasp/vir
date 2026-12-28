@@ -7,8 +7,8 @@ Usage: python -I compare_step5.py ORIG_VIR NEW_SRC
                 core/core_funcs.py)
     NEW_SRC     the new src folder
 
-Old sinograms are (na, nv, nu); new ones (na, nu, nv). Every check feeds
-the same data, transposed, with the same parameter values.
+Old and new sinograms are both (na, nv, nu) (view, row, col): every
+check feeds the same array with the same parameter values.
 """
 
 import sys
@@ -78,11 +78,6 @@ def check(name, a, b, tol=1e-6):
     print(f"{'ok  ' if ok else 'FAIL'} {name}: {msg}")
 
 
-def t(x):
-    """Swap the last two axes ((na, nv, nu) <-> (na, nu, nv))."""
-    return np.ascontiguousarray(np.swapaxes(np.asarray(x), -1, -2))
-
-
 rng = np.random.default_rng(0)
 
 # ---- rotation ----------------------------------------------------------------
@@ -97,16 +92,16 @@ for iv in range(nv):
     sino_old[:, iv, :] = np.exp(-0.5*((uu - c[:, None])/2.0)**2)
 cog_old = o_sg.cog(sino_old)
 check("center_of_gravity = old cog - 0.5 (bin index)",
-      rot.center_of_gravity(t(sino_old)), cog_old - 0.5)
+      rot.center_of_gravity(sino_old), cog_old - 0.5)
 
 fit_old = o_sg.fit_sine_wave(sino_old, ang)
-fit_new = rot.fit_cog_sine(t(sino_old), ang)
+fit_new = rot.fit_cog_sine(sino_old, ang)
 check("fit_cog_sine offset = old offset - 0.5", fit_new[:, 0],
       fit_old[:, 0] - 0.5, tol=1e-5)
 curve_old = np.array([o_sg.sine_wave(ang, *p[:3]) for p in fit_old]) - 0.5
 curve_new = np.array([rot.cog_sine(ang, *p[:3]) for p in fit_new])
 check("fit_cog_sine curve = old curve - 0.5", curve_new, curve_old, tol=1e-5)
-check("fit_cog_sine 2-D", rot.fit_cog_sine(t(sino_old)[:, :, 0], ang)[0],
+check("fit_cog_sine 2-D", rot.fit_cog_sine(sino_old[:, 0, :], ang)[0],
       o_sg.fit_sine_wave(sino_old[:, 0, :], ang)[0] - 0.5, tol=1e-5)
 
 with warnings.catch_warnings():
@@ -115,7 +110,7 @@ with warnings.catch_warnings():
     import contextlib
     with contextlib.redirect_stdout(io.StringIO()):
         wob_old = o_sg.estimate_wobble(sino_old, ang)
-wob_new = rot.estimate_wobble(t(sino_old), ang)
+wob_new = rot.estimate_wobble(sino_old, ang)
 curve_old = np.array([o_sg.sine_wave(ang, *wob_old[:, i])
                       for i in range(nv)]) - 0.5
 curve_new = np.array([rot.cog_sine(ang, *wob_new[i]) for i in range(nv)])
@@ -160,51 +155,52 @@ new_kw = dict(ax_shift=(0.7, 0.2, -0.4), ax_tilt=(0.03, -0.02), ax_z=1.5,
               prec_tilt=(0.02, 0.01), prec_z=-1.0)
 fp_old = o_sc.forward_project_phantom_misalign(phantom, ang_c, **mis)
 check("par_fp_misaligned", cal.par_fp_misaligned(phantom, ang_c, **new_kw),
-      t(fp_old))
+      fp_old)
 check("misaligned_volume (was ret_phantom=True)",
       cal.misaligned_volume(phantom, ang_c[0], **new_kw),
       o_sc.forward_project_phantom_misalign(phantom, ang_c, ret_phantom=True,
                                             **mis))
 z_h = np.linspace(-2, 2, ang_c.size)
 check("par_fp_helical", hel.par_fp_helical(phantom, ang_c, z_h),
-      t(o_tr.forward_project_phantom(phantom, ang_c, None, None, z_h)))
+      o_tr.forward_project_phantom(phantom, ang_c, None, None, z_h))
 
-s3 = rng.random((10, 14, 18))       # old layout (na, nv, nu)
-check("tilt_shift_detector", cal.tilt_shift_detector(t(s3), 0.05, 1.3),
-      t(o_sc.add_detector_tilt_shift(s3, 0.05, 1.3)), tol=1e-5)
+s3 = rng.random((10, 14, 18))       # (na, nv, nu)
+check("tilt_shift_detector", cal.tilt_shift_detector(s3, 0.05, 1.3),
+      o_sc.add_detector_tilt_shift(s3, 0.05, 1.3), tol=1e-5)
 ang10 = np.linspace(0, 2*np.pi, 10, endpoint=False)
 check("correct_detector_view",
-      cal.correct_detector_view(t(s3), ang10, 1.1, 0.04, -0.8),
-      o_sc.calib_det_orient(s3, ang10, 1.1, 0.04, -0.8).T)
+      cal.correct_detector_view(s3, ang10, 1.1, 0.04, -0.8),
+      o_sc.calib_det_orient(s3, ang10, 1.1, 0.04, -0.8))
 pt_old = np.array([0.0, 6.0, 8.5])
-check("correct_precession_view (centre reordered)",
-      cal.correct_precession_view(t(s3), ang10, 1.1, 0.03, 0.4,
-                                  pt_old[[0, 2, 1]]),
-      o_sc.calib_precesion(s3, ang10, 1.1, 0.03, 0.4, pt_old).T)
-P = np.eye(4)[[0, 2, 1, 3]]
-check("misalignment_matrix = P M_old P",
-      cal.misalignment_matrix((10, 18, 14), 0.6, 0.5, 0.02, 1.0, 0.3, 0.01),
-      P @ o_sc.calib_proj_orient_view((10, 14, 18), 0.6, 0.5, 0.02, 1.0, 0.3,
-                                      0.01) @ P)
-T_new, R_new = cal.detector_matrices(0.03, 0.9, (0.0, 8.5, 6.0))
+check("correct_precession_view",
+      cal.correct_precession_view(s3, ang10, 1.1, 0.03, 0.4, pt_old),
+      o_sc.calib_precesion(s3, ang10, 1.1, 0.03, 0.4, pt_old))
+check("misalignment_matrix = M_old",
+      cal.misalignment_matrix((10, 14, 18), 0.6, 0.5, 0.02, 1.0, 0.3, 0.01),
+      o_sc.calib_proj_orient_view((10, 14, 18), 0.6, 0.5, 0.02, 1.0, 0.3,
+                                  0.01))
+T_new, R_new = cal.detector_matrices(0.03, 0.9, (0.0, 6.0, 8.5))
 T_old, R_old = o_sc.proj_orient_TM(0.03, 0.9, (0.0, 6.0, 8.5))
-check("detector_matrices = P (T, R)_old P", np.stack([T_new, R_new]),
-      np.stack([P @ T_old @ P, P @ R_old @ P]))
-S_new, Rp_new = cal.precession_matrices(0.8, 0.02, 0.3, (0.0, 8.5, 6.0))
+check("detector_matrices = (T, R)_old", np.stack([T_new, R_new]),
+      np.stack([T_old, R_old]))
+S_new, Rp_new = cal.precession_matrices(0.8, 0.02, 0.3, (0.0, 6.0, 8.5))
 S_old, Rp_old = o_sc.precesion_TM(0.8, 0.02, 0.3, (0.0, 6.0, 8.5))
-check("precession_matrices = P (S, R)_old P", np.stack([S_new, Rp_new]),
-      np.stack([P @ S_old @ P, P @ Rp_old @ P]))
+check("precession_matrices = (S, R)_old", np.stack([S_new, Rp_new]),
+      np.stack([S_old, Rp_old]))
 
 prm = dict(transX=0.6, rZ=0.02, centerZz=1.0, phi=0.015, theta=0.3,
            centerAz=-0.5, transD=0.4, rD=0.01, pitch=0.5)
 new_prm = dict(ax_shift=0.6, ax_tilt=0.02, ax_z=1.0, prec_phi=0.015,
                prec_theta=0.3, prec_z=-0.5, det_shift=0.4, det_tilt=0.01,
                pitch=0.5)
-s3_in = s3.copy()
-new = cal.correct_misalignment(t(s3), ang10, **new_prm)
+s3_in = s3.copy()                   # the old function changes it
+s3_ref = s3.copy()
+new = cal.correct_misalignment(s3, ang10, **new_prm)
+# float32 matrices (scale_matrix is float32 since the affine tests were
+# added): agreement to float32 rounding
 check("correct_misalignment (input left unchanged)", new,
-      t(o_sc.calib_proj_orient(s3_in, ang10, **prm)))
-check("correct_misalignment does not modify its input", t(s3), t(s3))
+      o_sc.calib_proj_orient(s3_in, ang10, **prm), tol=1e-5)
+check("correct_misalignment does not modify its input", s3, s3_ref)
 
 na_h = 40
 ang_h = np.linspace(0, 2*np.pi*na_h/16, na_h, endpoint=False)
@@ -214,14 +210,14 @@ args_new = dict(ax_shift=0.5, ax_tilt=0.02, ax_z=0.5, prec_phi=0.015,
                 prec_theta=0.3, prec_z=-0.5, det_tilt=0.01)
 rows = np.arange(2, 7)
 pairs_old = o_sc.hsino_calibrate(*args_old, RowsInt=rows)
-pairs_new = cal.helical_conjugate_pairs(t(s_h), ang_h, 1.0, v_int=rows,
+pairs_new = cal.helical_conjugate_pairs(s_h, ang_h, 1.0, v_int=rows,
                                         **args_new)
-check("helical_conjugate_pairs", pairs_new, pairs_old.transpose(0, 2, 1, 3))
+check("helical_conjugate_pairs", pairs_new, pairs_old, tol=1e-5)
 check("helical_conjugate_pairs crop",
-      cal.helical_conjugate_pairs(t(s_h), ang_h, 1.0, v_int=rows,
+      cal.helical_conjugate_pairs(s_h, ang_h, 1.0, v_int=rows,
                                   crop=(5, 30, 2, 13), **args_new),
-      o_sc.hsino_calibrate(*args_old, RowsInt=rows, crop=(5, 30, 2, 13))
-      .transpose(0, 2, 1, 3))
+      o_sc.hsino_calibrate(*args_old, RowsInt=rows, crop=(5, 30, 2, 13)),
+      tol=1e-5)
 check("conjugate_rmse", cal.conjugate_rmse(pairs_new),
       o_sc.rmse(pairs_old))
 
@@ -229,7 +225,7 @@ check("conjugate_rmse", cal.conjugate_rmse(pairs_new),
 # rest of the module uses nRows/2 - 0.5): new z = old z - 1
 pp_old = o_sc.h2psino_calibrate(s_h, ang_h, 1.0, 0.5, 0.02, 0.5, 0.0, 0.0,
                                 0.0, 0.01, z=0.7)
-pp_new = cal.helical_parallel_pairs(t(s_h), ang_h, 1.0, 0.5, 0.02, 0.5,
+pp_new = cal.helical_parallel_pairs(s_h, ang_h, 1.0, 0.5, 0.02, 0.5,
                                     0.01, z=0.7 + 1.0)
 check("helical_parallel_pairs(z + 1) = old h2psino_calibrate(z)", pp_new,
       pp_old)
@@ -240,7 +236,7 @@ s_g = rng.random((40, 70, 12))
 with contextlib.redirect_stdout(io.StringIO()):
     rmat = o_sc.plot_calib_args(s_g, 16, 1.0, np.array([0.0, 0.5, 1.0]),
                                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-cost = cal.calib_grid_search(t(s_g), 16, 1.0, [0.0, 0.5, 1.0],
+cost = cal.calib_grid_search(s_g, 16, 1.0, [0.0, 0.5, 1.0],
                              v_int=np.arange(15, 65))
 check("calib_grid_search = plot_calib_args[..., 0]", cost.squeeze(),
       rmat[:, 0])
@@ -252,10 +248,10 @@ sino_a = rng.random((na_a, nv_a, nu_h))
 ang_hel = np.linspace(0, 2*np.pi*2.5, 50, endpoint=False) + 0.05
 with contextlib.redirect_stdout(io.StringIO()):
     old = o_tr.sino_axl2hel(sino_a, 6, ang_hel, 20, 1.0)
-new = hel.axial_to_helical(t(sino_a), 6, ang_hel, 20, 1.0)
+new = hel.axial_to_helical(sino_a, 6, ang_hel, 20, 1.0)
 # the old code, in the last angle interval, wrapped with edge values for
 # rows outside the axial sinogram; inside, both interpolate the same
-check("axial_to_helical", new, t(old))
+check("axial_to_helical", new, old)
 
 geom_old = o_core.Geom(60, coverage=2*np.pi*60/16, pitch=0, zTran=8.0)
 scan = Scan(na=60, coverage=2*np.pi*60/16, pitch=8.0/8, collimation=8)
@@ -264,24 +260,24 @@ s_hel = rng.random((60, 8, 7))
 z_int = np.array([-3.2, -1.0, 0.4, 2.9])
 ang_axl = np.linspace(0, 2*np.pi, 10, endpoint=False)
 old = o_tr.sino_hel2axl(s_hel, geom_old, ang_axl, z_int)
-new = hel.helical_to_axial(t(s_hel), scan, ang_axl, z_int)
-check("helical_to_axial next", new[0], t(old[0]))
-check("helical_to_axial prev", new[1], t(old[1]))
+new = hel.helical_to_axial(s_hel, scan, ang_axl, z_int)
+check("helical_to_axial next", new[0], old[0])
+check("helical_to_axial prev", new[1], old[1])
 old = o_tr.sino_hel2axl180(s_hel, geom_old, ang_axl, z_int)
-new = hel.helical_to_axial_conj(t(s_hel), scan, ang_axl, z_int)
+new = hel.helical_to_axial_conj(s_hel, scan, ang_axl, z_int)
 for k in range(4):
-    check(f"helical_to_axial_conj [{k}]", new[k], t(old[k]))
+    check(f"helical_to_axial_conj [{k}]", new[k], old[k])
 
 geom_int = o_core.Geom(20, coverage=2*np.pi*20/8, pitch=0, zTran=3.0)
 scan_int = Scan(na=20, coverage=2*np.pi*20/8, pitch=3.0/8, collimation=8)
 old = o_tr.sino_hel2hel(s_hel, geom_old, geom_int, 5)
-new = hel.helical_to_helical(t(s_hel), scan, scan_int, 5)
-check("helical_to_helical next", new[0], t(old[0]))
-check("helical_to_helical prev", new[1], t(old[1]))
+new = hel.helical_to_helical(s_hel, scan, scan_int, 5)
+check("helical_to_helical next", new[0], old[0])
+check("helical_to_helical prev", new[1], old[1])
 
 old = o_tr.sino_hel_subset(s_hel, geom_old, 8, [-1.0, 1.5])
-new, scan_sub = hel.helical_subset(t(s_hel), scan, [-1.0, 1.5])
-check("helical_subset views", new, t(old))
+new, scan_sub = hel.helical_subset(s_hel, scan, [-1.0, 1.5])
+check("helical_subset views", new, old)
 check("helical_subset scan.z_arr", scan_sub.z_arr, geom_old.Z)
 check("helical_subset leaves scan unchanged", scan.na, 60)
 

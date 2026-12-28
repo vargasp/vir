@@ -16,9 +16,12 @@ Variables
 
 Conventions
 -----------
-Arrays are returned as Pillow stores images: rows (y) first, then columns
-(x). Paths may be str or pathlib.Path on any operating system; a missing
-suffix is added where noted.
+TIFF files hold data: arrays are read and written exactly as Pillow stores
+them, rows first, then columns, with no reorientation. PNG and GIF files
+are pictures: write_png and write_gif take images as vir and vt.plot_image
+do, img[ix, iy], and store them so a viewer shows x across and y up, as
+plot_image draws them. Paths may be str or pathlib.Path on any operating
+system; a missing suffix is added where noted.
 """
 
 from contextlib import contextmanager
@@ -43,6 +46,11 @@ def _with_suffix(path, suffix):
     """Return path as a Path, adding suffix if it has none."""
     path = Path(path)
     return path if path.suffix else path.with_suffix(suffix)
+
+
+def _to_picture(img):
+    """Return img[ix, iy] as picture rows: top row = largest y."""
+    return np.ascontiguousarray(np.asarray(img).T[::-1])
 
 
 def _range(index, n):
@@ -115,6 +123,8 @@ def read_tiff_rows(paths, rows=None, cols=None, max_pixels=None):
     Returns
     -------
     stack : (n_files, n_rows, n_cols) float32 ndarray
+        For one projection image per view, this is a vir sinogram
+        (na, nv, nu).
     """
     if isinstance(paths, (str, Path)):
         paths = [paths]
@@ -143,7 +153,7 @@ def write_tiff(img, path, axis=-1):
     Parameters
     ----------
     img : (rows, cols) or 3-D array_like
-        Image or stack.
+        Image or stack, written as stored (no reorientation).
     path : str or Path
         Output file; ".tif" is added when it has no suffix. For a stack,
         slice i is written to "<stem><i>.tif", i zero-padded.
@@ -178,8 +188,8 @@ def write_png(img, path, vmin=None, vmax=None):
 
     Parameters
     ----------
-    img : (rows, cols) array_like
-        Image.
+    img : (nx, ny) array_like
+        Image, img[ix, iy]; stored so a viewer shows x across and y up.
     path : str or Path
         Output file; ".png" is added when it has no suffix.
     vmin, vmax : float, optional
@@ -195,6 +205,8 @@ def write_png(img, path, vmin=None, vmax=None):
         If vmax <= vmin.
     """
     arr = np.array(img, dtype=np.float32)        # a working copy
+    if arr.ndim != 2:
+        raise ValueError(f"img: expected a 2-D image, got shape {arr.shape}")
     vmin = arr.min() if vmin is None else vmin
     vmax = arr.max() if vmax is None else vmax
     if vmax <= vmin:
@@ -204,7 +216,7 @@ def write_png(img, path, vmin=None, vmax=None):
     arr -= vmin
     arr *= 65535.0/(vmax - vmin)
     path = _with_suffix(path, ".png")
-    Image.fromarray(arr.astype(np.uint16)).save(path)
+    Image.fromarray(_to_picture(arr).astype(np.uint16)).save(path)
     return path
 
 
@@ -214,8 +226,9 @@ def write_gif(imgs, path, fps=24.0, vmin=None, vmax=None):
 
     Parameters
     ----------
-    imgs : (n_frames, rows, cols) array_like
-        Frames, first axis is time.
+    imgs : (n_frames, nx, ny) array_like
+        Frames, first axis is time; each stored so a viewer shows x across
+        and y up.
     path : str or Path
         Output file; ".gif" is added when it has no suffix.
     fps : float, optional
@@ -232,7 +245,8 @@ def write_gif(imgs, path, fps=24.0, vmin=None, vmax=None):
     vmin = 0.0 if vmin is None else vmin
     vmax = imgs.max() if vmax is None else vmax
     scaled = np.clip((imgs - vmin)/(vmax - vmin), 0.0, 1.0)*255.0
-    frames = [Image.fromarray(f.astype(np.uint8)) for f in scaled]
+    frames = [Image.fromarray(_to_picture(f).astype(np.uint8))
+              for f in scaled]
 
     path = _with_suffix(path, ".gif")
     frames[0].save(path, save_all=True, append_images=frames[1:],

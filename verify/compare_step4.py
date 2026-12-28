@@ -7,6 +7,12 @@ Usage: python -I compare_step4.py ORIG_VIR NEW_SRC MOVED_OUT
     NEW_SRC     the new src folder
     MOVED_OUT   the moved_out/pyramid folder
 Runs without numba (slowly) or with it.
+
+The old 3-D projectors and analytic sinograms were (na, nu, nv) (rd's
+square geometry (4, p, z, nu, nv)); the new ones are (na, nv, nu)
+(square (4, p, z, nv, nu)), so old results are compared through sw(),
+which swaps the last two axes. The old dd and analytic square sinograms
+were (p, z, nv, nu, 4): only the side axis moves.
 """
 
 import importlib.util
@@ -47,6 +53,11 @@ exec((ORIG/"filtration.py").read_text(encoding="utf-8"), o_ft)
 
 n_check = 0
 n_fail = 0
+
+
+def sw(x):
+    """Swap the last two axes: old (..., nu, nv) <-> new (..., nv, nu)."""
+    return np.swapaxes(np.asarray(x), -1, -2)
 
 
 def check(name, a, b, tol=1e-6):
@@ -94,31 +105,32 @@ for new, old, label in [(rd.rd_fp_cone_3d, o_rd.aw_fp_cone_3d, "rd"),
                         (pd.pd_fp_cone_3d, o_pd.pd_fp_cone_3d, "pd"),
                         (dd.dd_fp_cone_3d, o_dd.dd_fp_cone_3d, "dd")]:
     check(f"{label} fp cone", new(vol, ang[:3], 11, 9, DSO, DSD, 1.4, 1.2),
-          old(vol, ang[:3], 11, 9, DSO, DSD, 1.4, 1.2))
+          sw(old(vol, ang[:3], 11, 9, DSO, DSD, 1.4, 1.2)))
 for new, old, label in [(rd.rd_bp_cone_3d, o_rd.aw_bp_cone_3d, "rd"),
                         (pd.pd_bp_cone_3d, o_pd.pd_bp_cone_3d, "pd"),
                         (dd.dd_bp_cone_3d, o_dd.dd_bp_cone_3d, "dd")]:
-    s = rng.random((3, 11, 9))
+    s = rng.random((3, 9, 11))
     check(f"{label} bp cone", new(s, ang[:3], vol.shape, DSO, DSD, 1.4, 1.2),
-          old(s, ang[:3], vol.shape, DSO, DSD, 1.4, 1.2))
+          old(sw(s), ang[:3], vol.shape, DSO, DSD, 1.4, 1.2))
 check("dd fp cone upsample=2 (was sample=2)",
       dd.dd_fp_cone_3d(vol, ang[:2], 11, 9, DSO, DSD, upsample=2),
-      o_dd.dd_fp_cone_3d(vol, ang[:2], 11, 9, DSO, DSD, sample=2))
+      sw(o_dd.dd_fp_cone_3d(vol, ang[:2], 11, 9, DSO, DSD, sample=2)))
 
 sq = dict(du=1.1, dv=1.2, dsrc_p=0.7, dsrc_z=0.9, su=0.2, sv=0.1,
           ssrc_p=0.3, ssrc_z=-0.2)
 args = (9, 7, 5, 3, 20.0, 35.0)
 s_old = o_dd.dd_fp_square(vol, *args, **sq)
-check("dd fp square = old transposed (4,p,z,nu,nv)",
-      dd.dd_fp_square(vol, *args, **sq), s_old.transpose(4, 0, 1, 3, 2))
-check("dd bp square", dd.dd_bp_square(s_old.transpose(4, 0, 1, 3, 2),
+check("dd fp square = old with the side axis first (4,p,z,nv,nu)",
+      dd.dd_fp_square(vol, *args, **sq), np.moveaxis(s_old, 4, 0))
+check("dd bp square", dd.dd_bp_square(np.moveaxis(s_old, 4, 0),
                                       vol.shape, 20.0, 35.0, **sq),
       o_dd.dd_bp_square(s_old, vol.shape, 20.0, 35.0, **sq))
-check("rd fp square (layout unchanged)", rd.rd_fp_square(vol, *args, **sq),
-      o_rd.aw_fp_square(vol, *args, **sq))
-s = rng.random((4, 5, 3, 9, 7))
+check("rd fp square = old (4,p,z,nu,nv) swapped",
+      rd.rd_fp_square(vol, *args, **sq), sw(o_rd.aw_fp_square(vol, *args,
+                                                               **sq)))
+s = rng.random((4, 5, 3, 7, 9))
 check("rd bp square", rd.rd_bp_square(s, vol.shape, 20.0, 35.0, **sq),
-      o_rd.aw_bp_square(s, vol.shape, 20.0, 35.0, **sq))
+      o_rd.aw_bp_square(sw(s), vol.shape, 20.0, 35.0, **sq))
 
 # ---- analytic sinograms ------------------------------------------------------
 print("analytic_sino")
@@ -135,45 +147,47 @@ for n_sub in (1, 3):
           o_as.analytic_sino_circle_fan(C, ang, u, DSO, DSD, n_sub=n_sub))
     check(f"sphere cone n_sub={n_sub}",
           asn.sphere_sino_cone_3d(S, ang, u, v, DSO, DSD, n_sub=n_sub),
-          o_as.analytic_sino_sphere_cone(S, ang, u, v, DSO, DSD,
-                                         n_sub=n_sub))
-check("sphere square (new layout)",
+          sw(o_as.analytic_sino_sphere_cone(S, ang, u, v, DSO, DSD,
+                                            n_sub=n_sub)))
+check("sphere square (side axis first)",
       asn.sphere_sino_square(S, *args, **sq, n_sub=2),
-      o_as.analytic_sino_sphere_square(S, *args, **sq, n_sub=2)
-      .transpose(4, 0, 1, 3, 2))
+      np.moveaxis(o_as.analytic_sino_sphere_square(S, *args, **sq, n_sub=2),
+                  4, 0))
 P = asn.box_planes((0.5, -1, 0.3), (4, 3, 2.5))
 check("cube_planes -> box_planes", P,
       o_as.cube_planes((0.5, -1, 0.3), (4, 3, 2.5)))
 check("polyhedron cone", asn.polyhedron_sino_cone_3d(P, ang, u, v, DSO, DSD,
                                                      n_sub=2),
-      o_as.analytic_sino_polyhedron_cone(P, ang, u, v, DSO, DSD, n_sub=2))
+      sw(o_as.analytic_sino_polyhedron_cone(P, ang, u, v, DSO, DSD,
+                                            n_sub=2)))
 check("polyhedron par", asn.polyhedron_sino_par_3d(P, ang, u, v, n_sub=2),
-      o_as.analytic_sino_polyhedron_par(P, ang, u, v, n_sub=2))
+      sw(o_as.analytic_sino_polyhedron_par(P, ang, u, v, n_sub=2)))
 check("polyhedron square", asn.polyhedron_sino_square(P, *args, **sq),
-      o_as.analytic_sino_polyhedron_square(P, *args, **sq)
-      .transpose(4, 0, 1, 3, 2))
+      np.moveaxis(o_as.analytic_sino_polyhedron_square(P, *args, **sq), 4,
+                  0))
 u_bnd = np.linspace(-8, 8, 9)
 v_bnd = np.linspace(-5, 5, 6)
 check("polyhedron frustum volume",
       asn.polyhedron_volume_cone_3d(P, ang[:3], u_bnd, v_bnd, DSO, DSD),
-      o_as.analytic_sino_polyhedron_cone_vol(P, ang[:3], u_bnd, v_bnd, DSO,
-                                             DSD))
+      sw(o_as.analytic_sino_polyhedron_cone_vol(P, ang[:3], u_bnd, v_bnd,
+                                                DSO, DSD)))
 t = 0.7
 frame = (np.array([DSO*np.cos(t), DSO*np.sin(t), 0]),
          np.array([-(DSD - DSO)*np.cos(t), -(DSD - DSO)*np.sin(t), 0]))
 hats = (np.array([-np.sin(t), np.cos(t), 0]), np.array([0, 0, 1.0]))
 check("sphere frustum volume",
       asn.sphere_frustum_volume(S, *frame, u_bnd, v_bnd, *hats),
-      o_as.analytic_sino_sphere_frustum_vol(*frame, u_bnd, v_bnd, *hats, S))
-pt_det = o_as.detector_grid(frame[1], u[:5], v[:4], *hats)
-check("sphere mean chords (was sphere_gen_vol)",
-      asn.sphere_mean_chords(S, frame[0], pt_det, *hats, 1.0, 1.0,
-                             spot_size=(0.4, 0.2)),
-      o_as.analytic_sino_sphere_gen_vol(frame[0], pt_det, *hats, 1.0, 1.0,
-                                        S, src_size=(0.4, 0.2)))
+      sw(o_as.analytic_sino_sphere_frustum_vol(*frame, u_bnd, v_bnd, *hats,
+                                               S)))
+pt_det = o_as.detector_grid(frame[1], u[:5], v[:4], *hats)   # (nu, nv, 3)
+check("sphere mean chords (was sphere_gen_vol), pt_det (nv, nu, 3)",
+      asn.sphere_mean_chords(S, frame[0], np.swapaxes(pt_det, 0, 1), *hats,
+                             1.0, 1.0, spot_size=(0.4, 0.2)),
+      sw(o_as.analytic_sino_sphere_gen_vol(frame[0], pt_det, *hats, 1.0,
+                                           1.0, S, src_size=(0.4, 0.2))))
 check("sphere cone pixel average (was sphere_cone_vol)",
       asn.sphere_sino_cone_3d(S, ang[:2], u, v, DSO, DSD, n_sub=4),
-      o_as.analytic_sino_sphere_cone_vol(S, ang[:2], u, v, DSO, DSD))
+      sw(o_as.analytic_sino_sphere_cone_vol(S, ang[:2], u, v, DSO, DSD)))
 check("voxelize_sphere", phantoms.voxelize_sphere(S, (12, 12, 10), 0.8, rho=2.0),
       o_as.discretized_sphere_exact((*S, 2.0), 12, 12, 10, 0.8))
 check("voxelize_sphere approx",
@@ -201,9 +215,8 @@ check("AnalyticSinoParSphere2D(view, xi) = circle_sino_par_2d(pi - view, "
       o_is["AnalyticSinoParSphere2D"](np.array(C), views, cols))
 rows = np.linspace(-3, 3, 7)
 check("AnalyticSinoParSphere3D(view, rows, cols) = sphere_sino_par_3d("
-      "pi - view, cols, -rows), axes (na, nv, nu): old z sign bug",
-      asn.sphere_sino_par_3d(S, np.pi - views, cols, -rows)
-      .transpose(0, 2, 1),
+      "pi - view, cols, -rows): old z sign bug",
+      asn.sphere_sino_par_3d(S, np.pi - views, cols, -rows),
       o_is["AnalyticSinoParSphere3D"](np.array(S), views, rows, cols))
 gam = np.linspace(-0.2, 0.2, 13)
 check("AnalyticSinoFanSphere(view, gamma) = circle_sino_fan_2d(pi - view, "

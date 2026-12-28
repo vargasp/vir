@@ -3,13 +3,14 @@ Plotting: line, box and image plots with one shared look, plus helpers for
 labels, colour bars, scale bars and saving.
 
 Every plot function draws a new figure, shows it (path=None) or saves and
-closes it (path given), and returns (fig, ax).
+closes it (path given), and returns (fig, ax). plot_image can also draw
+into an existing Axes (ax=...), for figures with several panels.
 
 Variables
 ---------
     ys, xs       (n,) or (n, n_lines)   y and x values of the lines
-    img          (rows, cols)           image
-    imgs         (n_img, rows, cols)    images
+    img          (nx, ny)               image, img[ix, iy]
+    imgs         (n_img, nx, ny)        images
     vmin, vmax   float                  intensity window
     extent       (4,)                   (left, right, bottom, top) in data
                                         units
@@ -19,6 +20,12 @@ Variables
 
 Conventions
 -----------
+Images are drawn as in vir: img[ix, iy] with x across the page (left to
+right) and y up it (bottom to top), like Cartesian axes, so a positive
+angle turns counterclockwise. The first array axis is therefore horizontal,
+unlike matplotlib's imshow, which draws rows down the page. extent is
+(x_min, x_max, y_min, y_max).
+
 Importing vt changes no matplotlib settings; call set_style() for the
 house style (600 dpi, serif fonts).
 """
@@ -99,21 +106,22 @@ def add_scale_bar(ax, img, n_pix, label="10 \u03bcm"):
     Parameters
     ----------
     ax : matplotlib Axes
-        Axes holding the image (drawn with origin="lower").
-    img : (rows, cols) array_like
+        Axes holding the image, drawn by plot_image (x across, y up, no
+        extent).
+    img : (nx, ny) array_like
         The image, for its size.
     n_pix : float
         Bar length [pixels].
     label : str, optional
         Text under the bar. Default is "10 \u03bcm".
     """
-    n_rows, n_cols = np.shape(img)
-    x0, x1 = (0.95 - n_pix/n_cols)*n_cols, 0.95*n_cols
-    y0, y1 = 0.05*n_rows, 0.0625*n_rows
+    nx, ny = np.shape(img)
+    x0, x1 = 0.95*nx - n_pix, 0.95*nx
+    y0, y1 = 0.05*ny, 0.0625*ny
     ax.plot([x0, x1], [y0, y0], "w-")
     ax.plot([x0, x0], [y0, y1], "w-")
     ax.plot([x1, x1], [y0, y1], "w-")
-    ax.text(x0, 0.01*n_rows, label, fontsize=10, color="white")
+    ax.text(x0, 0.01*ny, label, fontsize=10, color="white")
 
 
 def show_or_save(fig, path=None, dpi=1000):
@@ -152,7 +160,8 @@ def _grid(ax, which, axis):
 def plot_lines(ys, xs=None, err=None, title="", xtitle="", ytitle="",
                xlim=None, ylim=None, xticks=None, yticks=None,
                scale=("linear", "linear"), grid=False, grid_minor=False,
-               color=None, marker="", linestyle="-", labels=None, path=None):
+               color=None, marker="", linestyle="-", labels=None, path=None,
+               ax=None):
     """
     Plot one or more lines.
 
@@ -162,8 +171,10 @@ def plot_lines(ys, xs=None, err=None, title="", xtitle="", ytitle="",
         y values; each column is a line.
     xs : (n,) or (n, n_lines) array_like, optional
         x values, shared or per line. Default is 0 ... n - 1.
-    err : array_like, optional
-        y error bars; when given, points are drawn with error bars.
+    err : (n,) or (n, n_lines) array_like, optional
+        y error bars, shared or per line; when given, the lines are drawn
+        with error bars in the line's colour (marker "o" unless marker is
+        set).
     title, xtitle, ytitle : str, optional
         Plot and axis titles.
     xlim, ylim : (2,) array_like, optional
@@ -182,6 +193,10 @@ def plot_lines(ys, xs=None, err=None, title="", xtitle="", ytitle="",
         Legend label per line; no legend when omitted.
     path : str or Path, optional
         Save to this file instead of showing.
+    ax : matplotlib Axes, optional
+        Draw into these axes instead of a new figure, e.g. to overlay data
+        points and fitted curves of different lengths with several calls;
+        the figure is then neither shown nor saved (path is ignored).
 
     Returns
     -------
@@ -214,17 +229,28 @@ def plot_lines(ys, xs=None, err=None, title="", xtitle="", ytitle="",
     linestyle = ([linestyle]*n_lines if isinstance(linestyle, str)
                  else linestyle)
 
-    fig, ax = plt.subplots()
+    if err is not None:
+        err = np.asarray(err, dtype=float)
+        if err.ndim < 2:
+            err = np.broadcast_to(err.reshape(-1, 1) if err.ndim else err,
+                                  (n, n_lines))
+
+    new_fig = ax is None
+    if new_fig:
+        fig, ax = plt.subplots()
+    else:
+        fig = ax.figure
     for i in range(n_lines):
         if err is None:
             ax.plot(xs[:, i], ys[:, i], label=labels[i], marker=marker[i],
                     linestyle=linestyle[i], color=color[i])
         else:
-            ax.errorbar(xs[:, i], ys[:, i], yerr=err, label=labels[i],
-                        fmt="o", capsize=3, markersize=3, capthick=0.5,
-                        elinewidth=0.5, ecolor="r")
+            ax.errorbar(xs[:, i], ys[:, i], yerr=err[:, i], label=labels[i],
+                        marker=marker[i] or "o", linestyle=linestyle[i],
+                        color=color[i], capsize=3, markersize=4,
+                        capthick=0.8, elinewidth=0.8)
 
-    if labels[0] != "":
+    if any(label != "" for label in labels):
         ax.legend(loc=0, fontsize=10)
     if grid:
         _grid(ax, "major", grid)
@@ -243,7 +269,8 @@ def plot_lines(ys, xs=None, err=None, title="", xtitle="", ytitle="",
         ax.set_yticks(yticks)
 
     label_axes(ax, title, xtitle, ytitle)
-    show_or_save(fig, path)
+    if new_fig:
+        show_or_save(fig, path)
     return fig, ax
 
 
@@ -292,23 +319,23 @@ def plot_box(samples, labels=None, remove_zeros=False, showfliers=True,
 def plot_image(img, vmin=None, vmax=None, cmap="gray", extent=None,
                origin="lower", title="", xtitle="", ytitle="", ctitle="",
                ticks=None, aspect="equal", text=None, pixel_grid=False,
-               path=None):
+               path=None, ax=None):
     """
-    Display an image.
+    Display an image with x across and y up.
 
     Parameters
     ----------
-    img : (rows, cols) array_like
-        Image.
+    img : (nx, ny) array_like
+        Image, img[ix, iy]: axis 0 is drawn across, axis 1 up.
     vmin, vmax : float, optional
         Intensity window. Default is the image range.
     cmap : str or Colormap, optional
         Colour map. Default is "gray".
     extent : (4,) array_like, optional
-        (left, right, bottom, top) in data units; ticks then show those
-        units.
+        (x_min, x_max, y_min, y_max) of the outer pixel edges in data
+        units; ticks then show those units.
     origin : {"lower", "upper"}, optional
-        Where row 0 is drawn. Default is "lower".
+        "lower" (default) draws iy = 0 at the bottom; "upper" at the top.
     title, xtitle, ytitle : str, optional
         Plot and axis titles.
     ctitle : str, optional
@@ -323,16 +350,26 @@ def plot_image(img, vmin=None, vmax=None, cmap="gray", extent=None,
         Draw a grid on the pixel edges. Default is False.
     path : str or Path, optional
         Save to this file instead of showing.
+    ax : matplotlib Axes, optional
+        Draw into these axes instead of a new figure; the figure is then
+        neither shown nor saved (path is ignored).
 
     Returns
     -------
     fig, ax : matplotlib Figure and Axes
     """
     img = np.asarray(img)
+    if img.ndim != 2:
+        raise ValueError(f"img: expected a 2-D image, got shape {img.shape}")
     vmin = np.min(img) if vmin is None else vmin
     vmax = np.max(img) if vmax is None else vmax
 
-    fig, ax = plt.subplots()
+    new_fig = ax is None
+    if new_fig:
+        fig, ax = plt.subplots()
+    else:
+        fig = ax.figure
+    # imshow draws axis 0 down the page; the transpose puts x across
     im = ax.imshow(img.T, vmin=vmin, vmax=vmax, interpolation="none",
                    cmap=cmap, extent=extent, origin=origin)
     label_axes(ax, title, xtitle, ytitle)
@@ -349,7 +386,8 @@ def plot_image(img, vmin=None, vmax=None, cmap="gray", extent=None,
     for x, y, label in (text or []):
         ax.text(x, y, label, fontsize=10, color="white")
 
-    show_or_save(fig, path)
+    if new_fig:
+        show_or_save(fig, path)
     return fig, ax
 
 
@@ -361,8 +399,9 @@ def plot_image_grid(imgs, n_col, n_row, vmin=None, vmax=None, cmap="gray",
 
     Parameters
     ----------
-    imgs : (n_img, rows, cols) array_like
-        Images, drawn row by row.
+    imgs : (n_img, nx, ny) array_like
+        Images, each drawn with x across and y up, filling the grid row by
+        row.
     n_col, n_row : int
         Grid size.
     vmin, vmax : float, optional
@@ -370,7 +409,8 @@ def plot_image_grid(imgs, n_col, n_row, vmin=None, vmax=None, cmap="gray",
     cmap : str or Colormap, optional
         Colour map. Default is "gray".
     extent : (4,) array_like, optional
-        (left, right, bottom, top) in data units; ticks are drawn only then.
+        (x_min, x_max, y_min, y_max) in data units; ticks are drawn only
+        then.
     titles : list of str, optional
         Title per image.
     xtitle, ytitle : str, optional
@@ -393,7 +433,7 @@ def plot_image_grid(imgs, n_col, n_row, vmin=None, vmax=None, cmap="gray",
 
     fig, axes = plt.subplots(n_row, n_col, squeeze=False)
     for i, (ax, img) in enumerate(zip(axes.flat, imgs)):
-        ax.imshow(img, vmin=vmin, vmax=vmax, interpolation="none",
+        ax.imshow(img.T, vmin=vmin, vmax=vmax, interpolation="none",
                   cmap=cmap, extent=extent, origin="lower")
         label_axes(ax, titles[i], xtitle, ytitle)
         if extent is None:

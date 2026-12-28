@@ -1,14 +1,53 @@
 # scripts
 
-Example and analysis scripts that use vir, vt and xcompy. They are not
-part of any package. Run them from a shell with `src` on `PYTHONPATH` (or
-with the packages installed).
+Scripts that use vir, vt, vos and xcompy. They are not part of any package.
+Run them from a shell with the packages installed (`pip install -e .` at
+the repo root).
+
+## Examples
+
+`examples/` holds one script per module or group of modules. Each draws
+figures that show how the module works and what its conventions are, and
+checks the numbers behind them. They are not run by pytest, but each exits
+with status 1 when a check fails, so they double as tests:
+
+```bash
+python scripts/run_examples.py figures         # all, figures in ./figures
+python scripts/examples/vir_affine.py --show   # one, on screen
+```
+
+All of them take about a minute without numba.
+
+| Example | What it shows |
+|---|---|
+| `vir_core.py` | `vir` core and `vir.coords`: pixel centres and edges (`censpace`, `boundspace`), how `img[ix, iy]` is drawn, `rebin`, polar and spherical coordinates, `sample_circle`, `sample_sphere`, `polyfit2d` |
+| `vir_acq.py` | `vir.acq`: the gantry (source, detector, the u axis) for parallel and fan beams, helical source paths for several pitches, the square geometry |
+| `vir_affine.py` | `vir.affine`: translation, rotation and scaling about the corner and the centre, the order of a product, 3-D rotations, homographies (tilts) |
+| `vir_analytic_geom.py` | `vir.analytic_geom`: line and plane intersections with a sphere; solid angle and etendue against Monte Carlo |
+| `vir_phantoms.py` | `vir.phantoms`: partial-volume circles and spheres (exact totals), a `Phantom` of several spheres |
+| `vir_proj.py` | `vir.proj`: rd, pd and dd projections (parallel and fan) against exact sinograms; the sinogram layout; adjointness |
+| `vir_recon.py` | `vir.recon`: ramp filter and windows, parallel and fan FBP (with the field of view), SIRT convergence |
+| `vir_sino.py` | `vir.sino`: rotation-axis jitter and its correction, calibration by conjugate views, helical to axial resampling |
+| `vir_image.py` | `vir.image`: for simulated impulses, Gaussian fits, FWHM and ellipse fits, MTF; polar resampling, ring removal, masks; for real noisy data, feature fits with a background, noise correlation and the extra blur between two volumes with honest errors |
+| `xcompy_attenuation.py` | `xcompy`: attenuation and its parts against NIST values, the iodine K edge, beam hardening and its corrections |
+| `xcompy_spectrum.py` | `xcompy.Spectrum`: a shipped spectrum, filtered with aluminium |
+| `vt_plotting.py` | `vt`: the x-across, y-up image convention against matplotlib's `imshow`; plots and image files (PNG, GIF, TIFF) read back |
+| `vos_paths.py` | `vos.native_path`: paths from macOS, Windows, Linux and Box translated for this machine (prints; no figure) |
+
+### Adding an example
+
+Copy the pattern of any example: create `Example(sys.argv[1:])` from
+`examples/_example.py`, draw with `vt.plot_image(..., ax=ax)` where there
+are images, call `EX.check(name, ok)` for each fact the figure shows, save
+with `EX.save(fig, "name.png")` and end with `sys.exit(EX.finish())`.
+`run_examples.py` runs every `examples/*.py` that does not start with an
+underscore.
+
+## Other scripts
 
 | Script | What it does |
 |---|---|
 | `sirt_square.py` | SIRT reconstruction of a cube in the translational square geometry (distance-driven projectors; numba for speed) |
-| `plot_helical_sampling.py` | Plots where a helical scan samples (angle, z); writes three PDFs |
-| `spectrum_example.py` | Loads a shipped x-ray spectrum with xcompy and prints its bins |
 
 `archive/` holds old scratch scripts kept for reference. They do not run
 as they are: each file's header says what it needs.

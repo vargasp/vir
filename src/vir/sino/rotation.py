@@ -6,7 +6,9 @@ a sine with the gantry angle: its offset is the rotation centre on the
 detector, and its amplitude and phase locate the object. Fitting the
 sine per detector row gives the rotation centre and, from how the fit
 changes with row, the axis wobble; the per-view misfit gives the
-rotation-axis error, which correct_rotation_axis removes.
+rotation-axis error, which correct_rotation_axis removes. opposed_center
+finds the centre without the sine model, from views half a rotation
+apart.
 
 Variables
 ---------
@@ -27,7 +29,7 @@ nu, nv, u_arr). Symbols used only here:
 
 Conventions
 -----------
-Sinograms are (na, nu) or (na, nu, nv). Positions are bin indices (bin
+Sinograms are (na, nu) or (na, nv, nu). Positions are bin indices (bin
 0 at 0) unless u_arr is given. The model is
 
     cog(ang) = offset + amplitude*cos(ang + phase),
@@ -52,7 +54,7 @@ def center_of_gravity(sino, u_arr=None):
 
     Parameters
     ----------
-    sino : (na, nu) or (na, nu, nv) array_like
+    sino : (na, nu) or (na, nv, nu) array_like
         Sinogram.
     u_arr : (nu,) array_like, optional
         Bin positions. Default is the bin index (0 to nu - 1).
@@ -63,14 +65,13 @@ def center_of_gravity(sino, u_arr=None):
         Centre of gravity; NaN where a view sums to 0.
     """
     sino = np.asarray(sino, dtype=float)
-    nu = sino.shape[1]
+    nu = sino.shape[-1]
     if u_arr is None:
         u_arr = np.arange(nu, dtype=float)
     u_arr = np.asarray(u_arr, dtype=float)
-    u_arr = u_arr.reshape((1, nu) + (1,)*(sino.ndim - 2))
-    total = sino.sum(axis=1)
+    total = sino.sum(axis=-1)
     with np.errstate(invalid='ignore', divide='ignore'):
-        return np.sum(sino*u_arr, axis=1)/total
+        return np.sum(sino*u_arr, axis=-1)/total
 
 
 def cog_sine(ang, offset, amplitude, phase):
@@ -107,7 +108,7 @@ def fit_cog_sine(sino, ang_arr, u_arr=None, ia=None):
 
     Parameters
     ----------
-    sino : (na, nu) or (na, nu, nv) array_like
+    sino : (na, nu) or (na, nv, nu) array_like
         Parallel-beam sinogram (line integrals).
     ang_arr : (na,) array_like
         Gantry angles [rad].
@@ -180,7 +181,7 @@ def estimate_wobble(sino, ang_arr, u_arr=None):
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Parallel-beam sinogram.
     ang_arr : (na,) array_like
         Gantry angles [rad].
@@ -198,6 +199,93 @@ def estimate_wobble(sino, ang_arr, u_arr=None):
     return _align_phases(wave)
 
 
+def _opposed_pairs(ang_arr, step):
+    """Return (i, j) view pairs whose angles differ by pi: within half a
+    view step if any pair is, else within 1.01 steps (a scan over pi
+    without its end point). Every step-th pair is kept."""
+    ang_arr = np.asarray(ang_arr, dtype=float)
+    d_ang = np.abs(np.median(np.diff(ang_arr)))
+    pairs = []
+    for tol in (0.5*d_ang, 1.01*d_ang):
+        for i, ang in enumerate(ang_arr):
+            diff = np.abs(ang_arr - ang - np.pi)
+            j = int(np.argmin(diff))
+            if j > i and diff[j] <= tol:
+                pairs.append((i, j))
+        if pairs:
+            break
+    if step is None:
+        step = max(1, len(pairs)//64)
+    return pairs[::step]
+
+
+def opposed_center(sino, ang_arr, highpass=15.0, max_shift=200, step=None):
+    """
+    Return the rotation centre from opposed views.
+
+    A view and the view half a rotation later are mirror images about the
+    rotation centre c: p(ang + pi, u) = p(ang, 2c - u). Each view is
+    high-pass filtered and normalised, the mirrored partners are
+    cross-correlated (summed over all pairs) and the peak refined with a
+    parabola. Over pi with endpoint-free angles, the first and last view
+    (one step short of pi) are the one pair.
+
+    Use with: real (noisy) data; needs no model of the object.
+
+    Parameters
+    ----------
+    sino : (na, nu) array_like
+        Sinogram, one detector row.
+    ang_arr : (na,) array_like
+        Gantry angles [rad], evenly spaced.
+    highpass : float, optional
+        Sigma of the Gaussian removed from each view [bins]. Default is
+        15.
+    max_shift : int, optional
+        Largest |2c - (nu - 1)| searched [bins]. Default is 200.
+    step : int, optional
+        Use every step-th pair. Default keeps about 64 pairs.
+
+    Returns
+    -------
+    center : float or None
+        Rotation centre [bin index]; vir.proj's detector shift is
+        su = (nu - 1)/2 - center. None if no views are pi apart.
+    ncc : float
+        Correlation at the peak.
+    n_pairs : int
+        Pairs used.
+    """
+    from scipy.ndimage import gaussian_filter1d
+    s = np.asarray(sino, dtype=np.float32)
+    nu = s.shape[1]
+    pairs = _opposed_pairs(ang_arr, step)
+    if not pairs:
+        return None, float('nan'), 0
+
+    def prep(row):
+        row = row - gaussian_filter1d(row, highpass)
+        return (row - row.mean())/(row.std() + 1e-20)
+
+    F = np.zeros(2*nu, np.complex64)
+    for ia, ja in pairs:
+        x, y = prep(s[ia]), prep(s[ja][::-1])
+        F += np.fft.fft(x, 2*nu)*np.conj(np.fft.fft(y, 2*nu))
+    cc = np.real(np.fft.ifft(F))/(len(pairs)*nu)
+    lags = np.r_[np.arange(nu), np.arange(-nu, 0)]
+    keep = np.abs(lags) <= max_shift
+    cc, lags = cc[keep], lags[keep]
+    order = np.argsort(lags)
+    cc, lags = cc[order], lags[order]
+    k = int(np.argmax(cc))
+    d = 0.0
+    if 0 < k < cc.size - 1:
+        den = cc[k - 1] - 2*cc[k] + cc[k + 1]
+        d = 0.5*(cc[k - 1] - cc[k + 1])/den if den != 0 else 0.0
+    # x(u) = y(u - shift) with y(u) = p(nu - 1 - u) = p(2c - u)
+    return float((nu - 1 + lags[k] + d)/2), float(cc[k]), len(pairs)
+
+
 def air_normalize(sino, n_air=10, n_skip=0, i0=None, log=True):
     """
     Return line integrals (or transmission) of raw intensity views, with
@@ -205,7 +293,7 @@ def air_normalize(sino, n_air=10, n_skip=0, i0=None, log=True):
 
     Parameters
     ----------
-    sino : (na, nu) or (na, nu, nv) array_like
+    sino : (na, nu) or (na, nv, nu) array_like
         Raw intensities.
     n_air : int, optional
         Bins at each edge (after n_skip) that see only air; the air
@@ -221,7 +309,7 @@ def air_normalize(sino, n_air=10, n_skip=0, i0=None, log=True):
 
     Returns
     -------
-    sino_n : (na, nu - 2*n_skip, ...) ndarray
+    sino_n : (na, nu - 2*n_skip) or (na, nv, nu - 2*n_skip) ndarray
         Normalised sinogram (float64).
 
     Raises
@@ -230,21 +318,20 @@ def air_normalize(sino, n_air=10, n_skip=0, i0=None, log=True):
         If n_air is 0 and i0 is not given, or the edges overlap.
     """
     sino = np.asarray(sino, dtype=float)
-    nu = sino.shape[1]
-    sino = sino[:, n_skip:nu - n_skip]
-    nu = sino.shape[1]
+    nu = sino.shape[-1]
+    sino = sino[..., n_skip:nu - n_skip]
+    nu = sino.shape[-1]
     if n_air > 0:
         if 2*n_air > nu:
             raise ValueError(f"n_air = {n_air}: the air regions overlap "
                              f"({nu} bins after n_skip)")
         # Each mean belongs to the centre of its air region; the line
         # through the two is exact for a linearly varying air intensity
-        air_l = sino[:, :n_air].mean(axis=1, keepdims=True)
-        air_r = sino[:, nu - n_air:].mean(axis=1, keepdims=True)
+        air_l = sino[..., :n_air].mean(axis=-1, keepdims=True)
+        air_r = sino[..., nu - n_air:].mean(axis=-1, keepdims=True)
         iu_l = (n_air - 1)/2.0
         iu_r = nu - 1 - iu_l
         frac = (np.arange(nu) - iu_l)/(iu_r - iu_l)
-        frac = frac.reshape((1, nu) + (1,)*(sino.ndim - 2))
         air = air_l + frac*(air_r - air_l)
     elif i0 is None:
         raise ValueError("n_air = 0 needs i0")
@@ -260,7 +347,7 @@ def shift_sino(sino, shift, order=1):
 
     Parameters
     ----------
-    sino : (na, nu) or (na, nu, nv) array_like
+    sino : (na, nu) or (na, nv, nu) array_like
         Sinogram.
     shift : float or (na,) array_like
         Shift [bins], one for all views or one per view; positive moves
@@ -277,12 +364,12 @@ def shift_sino(sino, shift, order=1):
     shift = np.asarray(shift, dtype=float)
     if shift.ndim == 0:
         vec = np.zeros(sino.ndim)
-        vec[1] = shift
+        vec[-1] = shift
         return nd_shift(sino, vec, order=order, mode='nearest')
     vec = np.zeros(sino.ndim - 1)
     out = np.empty_like(sino)
     for ia in range(sino.shape[0]):
-        vec[0] = shift[ia]
+        vec[-1] = shift[ia]
         out[ia] = nd_shift(sino[ia], vec, order=order, mode='nearest')
     return out
 
@@ -294,7 +381,7 @@ def rotation_axis_errors(sino, ang_arr, max_error=10.0):
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Parallel-beam sinogram (line integrals).
     ang_arr : (na,) array_like
         Gantry angles [rad].
@@ -337,7 +424,7 @@ def correct_rotation_axis(sino, ang_arr, max_error=10.0, order=1):
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Parallel-beam sinogram (line integrals).
     ang_arr : (na,) array_like
         Gantry angles [rad].
@@ -348,7 +435,7 @@ def correct_rotation_axis(sino, ang_arr, max_error=10.0, order=1):
 
     Returns
     -------
-    sino_c : (na, nu, nv) ndarray
+    sino_c : (na, nv, nu) ndarray
         Corrected sinogram.
     err_arr : (na,) ndarray
         The shifts applied [bins].

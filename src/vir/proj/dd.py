@@ -36,9 +36,10 @@ Conventions
 As in vir.proj.pf. dd returns bin-averaged line integrals; its back
 projection is the exact adjoint of its forward projection.
 
-Square geometry: as in vir.proj.rd, sinograms (4, nsrc_p, nsrc_z, nu,
-nv). Internally the kernels use (nsrc_p, nsrc_z, nv, nu, 4), which lets
-one sweep fill all four sides; the public functions transpose. In each
+Square geometry: as in vir.proj.rd, sinograms (4, nsrc_p, nsrc_z, nv,
+nu). Internally the kernels use (nsrc_p, nsrc_z, nv, nu, 4), which lets
+one sweep fill all four sides; the public functions move the side axis
+to the front. In each
 side's frame the orthogonal slabs are parallel to the detector, so one
 magnification per slab is exact. Side k reads (n_o = n_orth,
 n_d = n_drv, with nx = ny):
@@ -186,7 +187,7 @@ def _dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
                                  x_drv)
 
         for iu in range(nu):
-            det_vec[iu] = sino[ia, iu]*w_arr[iu, 0]*scl if bp else 0.0
+            det_vec[iu] = sino[ia, iu]*w_arr[0, iu]*scl if bp else 0.0
 
         for io in range(n_orth):
             u_row = u_row_buf[:n_drv + 1]
@@ -200,7 +201,7 @@ def _dd_p_2d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, su, d_pix,
 
         if not bp:
             for iu in range(nu):
-                sino[ia, iu] = det_vec[iu]*w_arr[iu, 0]*scl
+                sino[ia, iu] = det_vec[iu]*w_arr[0, iu]*scl
 
 
 def _rows_2d(img):
@@ -354,7 +355,7 @@ def _dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su,
                   sv, d_pix, bp):
     """fp: sino += A img. bp: img_xrow, img_yrow += A^T sino (in place)."""
     ny, nz, nx = img_xrow.shape
-    na, nu, nv = sino.shape
+    na, nv, nu = sino.shape
 
     x_bnd_arr = pf.boundspace(nx, d_pix)
     y_bnd_arr = pf.boundspace(ny, d_pix)
@@ -389,7 +390,7 @@ def _dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su,
         for iv in range(nv):
             for iu in range(nu):
                 if bp:
-                    det_vu[iv, iu] = sino[ia, iu, iv]*w_arr[iu, iv]*scl
+                    det_vu[iv, iu] = sino[ia, iv, iu]*w_arr[iv, iu]*scl
                 else:
                     det_vu[iv, iu] = 0.0
 
@@ -423,9 +424,9 @@ def _dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su,
                             v_bnd_arr, det_vu, bp)
 
         if not bp:
-            for iu in range(nu):
-                for iv in range(nv):
-                    sino[ia, iu, iv] = det_vu[iv, iu]*w_arr[iu, iv]*scl
+            for iv in range(nv):
+                for iu in range(nu):
+                    sino[ia, iv, iu] = det_vu[iv, iu]*w_arr[iv, iu]*scl
 
 
 def _rows_3d(img):
@@ -461,7 +462,7 @@ def dd_fp_cone_3d(img, ang_arr, nu, nv, DSO, DSD, du=1.0, dv=1.0, su=0.0,
 
     Returns
     -------
-    sino : (na, nu, nv) ndarray
+    sino : (na, nv, nu) ndarray
         Bin-averaged line integrals (float32).
     """
     img, ang_arr, du, dv, su, sv, d_pix = pf.as_float32(
@@ -472,7 +473,7 @@ def dd_fp_cone_3d(img, ang_arr, nu, nv, DSO, DSD, du=1.0, dv=1.0, su=0.0,
         img = pf.upsample(img, upsample)
         d_pix = np.float32(d_pix/upsample)
     img_xrow, img_yrow = _rows_3d(img)
-    sino = np.zeros((ang_arr.size, nu, nv), dtype=np.float32)
+    sino = np.zeros((ang_arr.size, nv, nu), dtype=np.float32)
     _dd_p_cone_3d(img_xrow, img_yrow, sino, ang_arr, DSO, DSD, du, dv, su,
                   sv, d_pix, False)
     return sino
@@ -485,7 +486,7 @@ def dd_bp_cone_3d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, dv=1.0,
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Sinogram.
     ang_arr : (na,) array_like
         Gantry angles [rad].
@@ -738,7 +739,7 @@ def dd_fp_square(img, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0,
 
     Returns
     -------
-    sino : (4, nsrc_p, nsrc_z, nu, nv) ndarray
+    sino : (4, nsrc_p, nsrc_z, nv, nu) ndarray
         Bin-averaged line integrals (float32).
 
     Raises
@@ -760,7 +761,7 @@ def dd_fp_square(img, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0,
     sino = np.zeros((nsrc_p, nsrc_z, nv, nu, 4), dtype=np.float32)
     _dd_fp_square(sino, img_yrow, img_xrow, *grids, du, dv, DSO, DSD)
     sino *= w_vu
-    return np.ascontiguousarray(sino.transpose(4, 0, 1, 3, 2))
+    return np.ascontiguousarray(np.moveaxis(sino, 4, 0))
 
 
 def dd_bp_square(sino, img_shape, DSO, DSD, du=1.0, dv=1.0, dsrc_p=1.0,
@@ -771,7 +772,7 @@ def dd_bp_square(sino, img_shape, DSO, DSD, du=1.0, dv=1.0, dsrc_p=1.0,
 
     Parameters
     ----------
-    sino : (4, nsrc_p, nsrc_z, nu, nv) array_like
+    sino : (4, nsrc_p, nsrc_z, nv, nu) array_like
         Sinogram.
     img_shape : (n, n, nz) tuple of int
         Volume shape; nx must equal ny.
@@ -793,15 +794,15 @@ optional
                       d_pix)
     if sino.ndim != 5 or sino.shape[0] != 4:
         raise ValueError(f"sino shape {sino.shape}: expected "
-                         "(4, nsrc_p, nsrc_z, nu, nv)")
+                         "(4, nsrc_p, nsrc_z, nv, nu)")
     DSO, DSD = np.float64(DSO), np.float64(DSD)
     pf.check_fov(img_shape, d_pix, DSO)
     nx, ny, nz = img_shape
-    _, nsrc_p, nsrc_z, nu, nv = sino.shape
+    _, nsrc_p, nsrc_z, nv, nu = sino.shape
     grids, w_vu = _square_grids(nx, nz, nu, nv, nsrc_p, nsrc_z, du, dv,
                                 dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, DSD,
                                 d_pix)
-    sino_w = np.ascontiguousarray(sino.transpose(1, 2, 4, 3, 0)*w_vu)
+    sino_w = np.ascontiguousarray(np.moveaxis(sino, 0, 4)*w_vu)
     img_xrow = np.zeros((ny, nz, nx), dtype=np.float32)
     img_yrow = np.zeros((nx, nz, ny), dtype=np.float32)
     _dd_bp_square(img_yrow, img_xrow, sino_w, *grids, du, dv, DSO, DSD)

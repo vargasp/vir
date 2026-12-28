@@ -4,7 +4,7 @@ vir.image.masks.circle_mask; modules load the first time they are used.
 
 Modules
 -------
-masks       circular and spherical masks
+masks       circular, spherical and box masks; outlier masks
 psf         Gaussian and Lorentzian models and fits, impulse moments, PSF
             estimation, ellipsoid fit
 resolution  FWHM (axes, angles, all directions), profiles, peak location,
@@ -12,11 +12,16 @@ resolution  FWHM (axes, angles, all directions), profiles, peak location,
 polar       radius and angle maps, values on a circle, Cartesian <-> polar
             resampling
 dering      ring-artefact removal
+registration  band-pass, sub-pixel shifts (phase and cross correlation,
+            iterated patch shifts), masked NCC over all shifts, 1-D shifts
+quality     no-reference slice metrics: sharpness, negativity, entropy,
+            ring level
 """
 
 import importlib
 
-_MODULES = ("masks", "psf", "resolution", "polar", "dering")
+_MODULES = ("masks", "psf", "resolution", "polar", "dering",
+            "registration", "quality")
 
 __all__ = list(_MODULES)
 

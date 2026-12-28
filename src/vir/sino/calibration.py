@@ -28,16 +28,15 @@ na, nu, nv, pitch, pt_c). Symbols used only here:
 
 Conventions
 -----------
-Sinograms are (na, nu, nv), positions are array indices, and the
-detector centre is at (nu/2 - 0.5, nv/2 - 0.5). Helical travel per view
-is pitch*nv*d_ang/(2*pi) rows, centred on the middle view.
+Sinograms are (na, nv, nu), positions are array indices, and the
+detector centre is at (v, u) = (nv/2 - 0.5, nu/2 - 0.5). Helical travel
+per view is pitch*nv*d_ang/(2*pi) rows, centred on the middle view.
 
-Every function gives the same result as the function it replaces, applied
-to the old (na, nv, nu) layout, with the same parameter values: the
-transforms are built in that (view, row, col) index frame and then
-converted with the axis swap P (u <-> v). Stored calibration values carry
-over unchanged. Matrices and centres returned or taken by the public
-functions are in the (view, u, v) frame.
+The (na, nv, nu) order is the (view, row, col) order of the old code, so
+every function gives the same result as the function it replaces, on
+the same array with the same parameter values, and stored calibration
+values carry over unchanged. Matrices and centres are in the
+(view, v, u) index frame.
 
 par_fp_misaligned projects along y onto (u, v) = (x, z) and keeps the
 view angle of the old forward model, so calibrations made with it stay
@@ -53,44 +52,32 @@ from vir.affine import (index_coords, resample, rotation_matrix,
                         scale_matrix, translation_matrix)
 from vir.core import censpace
 
-# Swaps the u and v index axes of a homogeneous (view, ., ., 1) vector
-P_SWAP = np.array([[1.0, 0.0, 0.0, 0.0],
-                   [0.0, 0.0, 1.0, 0.0],
-                   [0.0, 1.0, 0.0, 0.0],
-                   [0.0, 0.0, 0.0, 1.0]])
-
 # 26-neighbour Laplacian used by conjugate_mismatch
 _LAPLACE_26 = -np.ones((3, 3, 3))
 _LAPLACE_26[1, 1, 1] = 26.0
 
 
-def _swap(M):
-    """Convert a matrix between the (view, row, col) and (view, u, v)
-    index frames."""
-    return P_SWAP @ M @ P_SWAP
-
-
-def _det_center(nu, nv):
-    """Return the detector centre (0, row, col) in the old frame."""
+def _det_center(nv, nu):
+    """Return the detector centre (view, v, u) = (0, row, col)."""
     return np.array((0.0, nv/2.0 - 0.5, nu/2.0 - 0.5))
 
 
-def _det_old(r, x, pt_old):
-    """Detector shift and tilt, old frame (see detector_matrices)."""
+def _det(r, x, pt_c):
+    """Detector shift and tilt (see detector_matrices)."""
     T = translation_matrix((0.0, 0.0, x))
-    R = rotation_matrix((r, 0.0, 0.0), pt_c=pt_old)
+    R = rotation_matrix((r, 0.0, 0.0), pt_c=pt_c)
     return T, R
 
 
-def _prec_old(ang, phi, theta, pt_old):
-    """Precession scale and rotation, old frame."""
+def _prec(ang, phi, theta, pt_c):
+    """Precession scale and rotation (see precession_matrices)."""
     r = phi*np.cos(ang + theta)
     z = np.sin(np.pi/2 - phi)
     h_xy = np.cos(np.pi/2 - phi)
     x = np.cos(ang + theta)*h_xy
     s = np.sqrt(x**2 + z**2)
     S = scale_matrix((1.0, 1.0/s, 1.0))
-    R = rotation_matrix((r, 0.0, 0.0), pt_c=pt_old)
+    R = rotation_matrix((r, 0.0, 0.0), pt_c=pt_c)
     return S, R
 
 
@@ -103,7 +90,7 @@ def _z_arr(ang_arr, pitch, nv):
 
 
 # ----------------------------------------------------------------------------
-# Transform matrices, (view, u, v) frame
+# Transform matrices, (view, v, u) frame
 # ----------------------------------------------------------------------------
 def detector_matrices(r, x, pt_c):
     """
@@ -116,16 +103,14 @@ def detector_matrices(r, x, pt_c):
     x : float
         Shift along u [bins].
     pt_c : (3,) array_like
-        Centre of the tilt (view, u, v) [index].
+        Centre of the tilt (view, v, u) [index].
 
     Returns
     -------
     T, R : (4, 4) ndarray
-        Translation and rotation, homogeneous, (view, u, v) frame.
+        Translation and rotation, homogeneous, (view, v, u) frame.
     """
-    pt_c = np.asarray(pt_c, dtype=float)
-    T, R = _det_old(r, x, pt_c[[0, 2, 1]])
-    return _swap(T), _swap(R)
+    return _det(r, x, np.asarray(pt_c, dtype=float))
 
 
 def precession_matrices(ang, phi, theta, pt_c):
@@ -144,16 +129,14 @@ def precession_matrices(ang, phi, theta, pt_c):
     phi, theta : float
         Precession half-angle and phase [rad].
     pt_c : (3,) array_like
-        Centre of the tilt (view, u, v) [index].
+        Centre of the tilt (view, v, u) [index].
 
     Returns
     -------
     S, R : (4, 4) ndarray
-        Scaling and rotation, homogeneous, (view, u, v) frame.
+        Scaling and rotation, homogeneous, (view, v, u) frame.
     """
-    pt_c = np.asarray(pt_c, dtype=float)
-    S, R = _prec_old(ang, phi, theta, pt_c[[0, 2, 1]])
-    return _swap(S), _swap(R)
+    return _prec(ang, phi, theta, np.asarray(pt_c, dtype=float))
 
 
 def misalignment_matrix(sino_shape, z, ax_shift=0.0, ax_tilt=0.0, ax_z=0.0,
@@ -164,7 +147,7 @@ def misalignment_matrix(sino_shape, z, ax_shift=0.0, ax_tilt=0.0, ax_z=0.0,
 
     Parameters
     ----------
-    sino_shape : (na, nu, nv) tuple of int
+    sino_shape : (na, nv, nu) tuple of int
         Sinogram shape.
     z : float
         Helical position of the view [rows].
@@ -174,14 +157,14 @@ def misalignment_matrix(sino_shape, z, ax_shift=0.0, ax_tilt=0.0, ax_z=0.0,
     Returns
     -------
     M : (4, 4) ndarray
-        Matrix that maps corrected (view, u, v) indices to measured ones.
+        Matrix that maps corrected (view, v, u) indices to measured ones.
     """
-    _, nu, nv = sino_shape
-    pt_z = _det_center(nu, nv)
+    _, nv, nu = sino_shape
+    pt_z = _det_center(nv, nu)
     pt_z[1] += ax_z - z
-    T_z, R_z = _det_old(ax_tilt, -ax_shift, pt_z)
-    T_d, R_d = _det_old(det_tilt, det_shift, _det_center(nu, nv))
-    return _swap(np.linalg.inv(T_d @ R_d @ T_z @ R_z))
+    T_z, R_z = _det(ax_tilt, -ax_shift, pt_z)
+    T_d, R_d = _det(det_tilt, det_shift, _det_center(nv, nu))
+    return np.linalg.inv(T_d @ R_d @ T_z @ R_z)
 
 
 # ----------------------------------------------------------------------------
@@ -257,21 +240,21 @@ def par_fp_misaligned(img, ang_arr, ax_shift=(0.0, 0.0, 0.0),
 
     Returns
     -------
-    sino : (na, nx, nz) ndarray
-        Sinogram (float32): u is x, v is z.
+    sino : (na, nz, nx) ndarray
+        Sinogram (float32): v is z, u is x.
     """
     img = np.asarray(img)
     ang_arr = np.atleast_1d(np.asarray(ang_arr, dtype=float))
     shift = np.asarray(ax_shift, dtype=float)
     nx, _, nz = img.shape
-    sino = np.zeros((ang_arr.size, nx, nz), dtype=np.float32)
+    sino = np.zeros((ang_arr.size, nz, nx), dtype=np.float32)
     for ia, ang in enumerate(ang_arr):
         shift_i = shift.copy()
         if z_arr is not None:
             shift_i[2] += z_arr[ia]
         coords = _fp_coords(img.shape, ang, shift_i, ax_tilt, ax_z,
                             prec_tilt, prec_z)
-        sino[ia] = resample(img, coords).sum(axis=1)
+        sino[ia] = resample(img, coords).sum(axis=1).T
     return sino
 
 
@@ -285,7 +268,7 @@ def tilt_shift_detector(sino, det_tilt, det_shift):
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Sinogram.
     det_tilt : float
         Tilt [rad].
@@ -294,20 +277,19 @@ def tilt_shift_detector(sino, det_tilt, det_shift):
 
     Returns
     -------
-    sino_t : (na, nu, nv) ndarray
+    sino_t : (na, nv, nu) ndarray
         Resampled sinogram; 0 outside the detector.
     """
     sino = np.asarray(sino)
-    na, nu, nv = sino.shape
-    T, R = _det_old(det_tilt, det_shift, _det_center(nu, nv))
+    T, R = _det(det_tilt, det_shift, _det_center(*sino.shape[1:]))
     coords = index_coords(sino.shape, homogeneous=True)
-    M = _swap(np.linalg.inv(R @ T))
+    M = np.linalg.inv(R @ T)
     return resample(sino, np.round(M @ coords, 6))
 
 
-def _view_coords(nu, nv, ia):
-    """Return homogeneous (1, nu, nv) coordinates at fractional view ia."""
-    coords = index_coords((1, nu, nv), homogeneous=True)
+def _view_coords(nv, nu, ia):
+    """Return homogeneous (1, nv, nu) coordinates at fractional view ia."""
+    coords = index_coords((1, nv, nu), homogeneous=True)
     coords[:, :, 0, :] = ia
     return coords
 
@@ -319,7 +301,7 @@ def correct_detector_view(sino, ang_arr, ang, det_tilt, det_shift):
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Sinogram.
     ang_arr : (na,) array_like
         View angles [rad], increasing.
@@ -330,14 +312,14 @@ def correct_detector_view(sino, ang_arr, ang, det_tilt, det_shift):
 
     Returns
     -------
-    view : (nu, nv) ndarray
+    view : (nv, nu) ndarray
         Corrected view.
     """
     sino = np.asarray(sino)
-    na, nu, nv = sino.shape
-    coords = _view_coords(nu, nv, np.interp(ang, ang_arr, np.arange(na)))
-    T, R = _det_old(-det_tilt, -det_shift, _det_center(nu, nv))
-    M = _swap(np.linalg.inv(T @ R))
+    na, nv, nu = sino.shape
+    coords = _view_coords(nv, nu, np.interp(ang, ang_arr, np.arange(na)))
+    T, R = _det(-det_tilt, -det_shift, _det_center(nv, nu))
+    M = np.linalg.inv(T @ R)
     return np.squeeze(resample(sino, M @ coords), axis=0)
 
 
@@ -347,7 +329,7 @@ def correct_precession_view(sino, ang_arr, ang, prec_phi, prec_theta, pt_c):
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Sinogram.
     ang_arr : (na,) array_like
         View angles [rad], increasing.
@@ -356,20 +338,19 @@ def correct_precession_view(sino, ang_arr, ang, prec_phi, prec_theta, pt_c):
     prec_phi, prec_theta : float
         Precession half-angle and phase [rad].
     pt_c : (3,) array_like
-        Precession centre (view, u, v) [index]. The old function took
+        Precession centre (view, v, u) [index], as in the old function's
         (view, row, col).
 
     Returns
     -------
-    view : (nu, nv) ndarray
+    view : (nv, nu) ndarray
         Corrected view.
     """
     sino = np.asarray(sino)
-    na, nu, nv = sino.shape
-    coords = _view_coords(nu, nv, np.interp(ang, ang_arr, np.arange(na)))
-    pt_c = np.asarray(pt_c, dtype=float)
-    S, R = _prec_old(ang, prec_phi, prec_theta, pt_c[[0, 2, 1]])
-    M = _swap(np.linalg.inv(S @ R))
+    na, nv, nu = sino.shape
+    coords = _view_coords(nv, nu, np.interp(ang, ang_arr, np.arange(na)))
+    S, R = _prec(ang, prec_phi, prec_theta, np.asarray(pt_c, dtype=float))
+    M = np.linalg.inv(S @ R)
     return np.squeeze(resample(sino, M @ coords), axis=0)
 
 
@@ -382,7 +363,7 @@ def correct_misalignment(sino, ang_arr, ax_shift=0.0, ax_tilt=0.0, ax_z=0.0,
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Sinogram; it is not modified.
     ang_arr : (na,) array_like
         View angles [rad], evenly spaced.
@@ -394,27 +375,27 @@ det_tilt : float, optional
 
     Returns
     -------
-    sino_c : (na, nu, nv) ndarray
+    sino_c : (na, nv, nu) ndarray
         Corrected sinogram.
     """
     sino = np.asarray(sino)
     ang_arr = np.asarray(ang_arr, dtype=float)
-    na, nu, nv = sino.shape
-    pt_d = _det_center(nu, nv)
-    T_d, R_d = _det_old(det_tilt, det_shift, pt_d)
+    na, nv, nu = sino.shape
+    pt_d = _det_center(nv, nu)
+    T_d, R_d = _det(det_tilt, det_shift, pt_d)
     z_arr, _ = _z_arr(ang_arr, pitch, nv)
 
     out = np.empty_like(sino)
-    coords = index_coords((1, nu, nv), homogeneous=True)
+    coords = index_coords((1, nv, nu), homogeneous=True)
     for ia, ang in enumerate(ang_arr):
         coords[:, :, 0, :] = ia
         pt_z = pt_d.copy()
         pt_z[1] += ax_z - z_arr[ia]
-        T_z, R_z = _det_old(ax_tilt, -ax_shift, pt_z)
+        T_z, R_z = _det(ax_tilt, -ax_shift, pt_z)
         pt_a = pt_d.copy()
         pt_a[1] += prec_z - z_arr[ia]
-        S_a, R_a = _prec_old(ang, prec_phi, prec_theta, pt_a)
-        M = _swap(np.linalg.inv(T_d @ R_d @ S_a @ R_a @ T_z @ R_z))
+        S_a, R_a = _prec(ang, prec_phi, prec_theta, pt_a)
+        M = np.linalg.inv(T_d @ R_d @ S_a @ R_a @ T_z @ R_z)
         out[ia] = np.squeeze(resample(sino, M @ coords), axis=0)
     return out
 
@@ -432,7 +413,7 @@ def helical_conjugate_pairs(sino, ang_arr, pitch, ax_shift=0.0, ax_tilt=0.0,
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Helical parallel-beam sinogram.
     ang_arr : (na,) array_like
         View angles [rad], evenly spaced over more than one rotation.
@@ -449,26 +430,26 @@ float, optional
 
     Returns
     -------
-    pairs : (na, nu, n_int, 2) ndarray
+    pairs : (na, n_int, nu, 2) ndarray
         [..., 0] the view, [..., 1] its conjugate.
     """
     sino = np.asarray(sino)
     ang_arr = np.asarray(ang_arr, dtype=float)
-    na, nu, nv = sino.shape
+    na, nv, nu = sino.shape
     na_rot = np.interp(2*np.pi, ang_arr, np.arange(na))
     v_int = np.atleast_1d(np.asarray(v_int, dtype=float))
     dz_conj = pitch*nv/2.0
 
-    pt_d = _det_center(nu, nv)
-    _, R_d = _det_old(det_tilt, 0.0, pt_d)
+    pt_d = _det_center(nv, nu)
+    _, R_d = _det(det_tilt, 0.0, pt_d)
     z_arr, _ = _z_arr(ang_arr, pitch, nv)
 
-    coords = [index_coords((1, nu, v_int.size), homogeneous=True)
+    coords = [index_coords((1, v_int.size, nu), homogeneous=True)
               for _ in range(2)]
-    coords[0][:, :, 2, :] = v_int
-    coords[1][:, :, 2, :] = v_int + dz_conj
+    coords[0][:, :, 1, :] = v_int[:, np.newaxis]
+    coords[1][:, :, 1, :] = v_int[:, np.newaxis] + dz_conj
 
-    pairs = np.zeros((na, nu, v_int.size, 2))
+    pairs = np.zeros((na, v_int.size, nu, 2))
     for ia, ang in enumerate(ang_arr):
         coords[0][:, :, 0, :] = ia
         coords[1][:, :, 0, :] = ia - na_rot/2.0
@@ -477,18 +458,18 @@ float, optional
                                          ang - np.pi))):
             pt_z = pt_d.copy()
             pt_z[1] += ax_z - z
-            T_z, R_z = _det_old(ax_tilt, -ax_shift, pt_z)
+            T_z, R_z = _det(ax_tilt, -ax_shift, pt_z)
             pt_a = pt_d.copy()
             pt_a[1] += prec_z - z
-            S_a, R_a = _prec_old(ang_k, prec_phi, prec_theta, pt_a)
-            M = _swap(np.linalg.inv(R_d @ S_a @ R_a @ T_z @ R_z))
+            S_a, R_a = _prec(ang_k, prec_phi, prec_theta, pt_a)
+            M = np.linalg.inv(R_d @ S_a @ R_a @ T_z @ R_z)
             view = np.squeeze(resample(sino, M @ coords[k]), axis=0)
-            pairs[ia, :, :, k] = view if k == 0 else view[::-1, :]
+            pairs[ia, :, :, k] = view if k == 0 else view[:, ::-1]
 
     if crop is None:
         return pairs
     ia0, ia1, iu0, iu1 = crop
-    return pairs[ia0:ia1, iu0:iu1]
+    return pairs[ia0:ia1, :, iu0:iu1]
 
 
 def helical_parallel_pairs(sino, ang_arr, pitch, ax_shift=0.0, ax_tilt=0.0,
@@ -500,7 +481,7 @@ def helical_parallel_pairs(sino, ang_arr, pitch, ax_shift=0.0, ax_tilt=0.0,
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Helical parallel-beam sinogram.
     ang_arr : (na,) array_like
         View angles [rad], evenly spaced.
@@ -518,27 +499,27 @@ def helical_parallel_pairs(sino, ang_arr, pitch, ax_shift=0.0, ax_tilt=0.0,
     """
     sino = np.asarray(sino)
     ang_arr = np.asarray(ang_arr, dtype=float)
-    na, nu, nv = sino.shape
+    na, nv, nu = sino.shape
     na_rot = np.interp(2*np.pi, ang_arr, np.arange(na))
     dz_conj = pitch*nv/2.0
-    pt_d = _det_center(nu, nv)
-    _, R_d = _det_old(det_tilt, 0.0, pt_d)
+    pt_d = _det_center(nv, nu)
+    _, R_d = _det(det_tilt, 0.0, pt_d)
     z_arr, _ = _z_arr(ang_arr, pitch, nv)
     row_c = nv/2.0 - 0.5
 
-    coords = index_coords((1, nu, 1), homogeneous=True)
+    coords = index_coords((1, 1, nu), homogeneous=True)
     pairs = np.zeros((na, nu, 2))
     for ia in range(na):
         for k, (ia_k, z_k) in enumerate(((ia, z_arr[ia]),
                                          (ia - na_rot/2.0,
                                           z_arr[ia] - dz_conj))):
             coords[:, :, 0, :] = ia_k
-            coords[:, :, 2, :] = row_c + z - z_k
+            coords[:, :, 1, :] = row_c + z - z_k
             pt_z = pt_d.copy()
             pt_z[1] += ax_z - z_k
-            T_z, R_z = _det_old(ax_tilt, -ax_shift, pt_z)
-            M = _swap(np.linalg.inv(R_d @ T_z @ R_z))
-            view = resample(sino, M @ coords)[0, :, 0]
+            T_z, R_z = _det(ax_tilt, -ax_shift, pt_z)
+            M = np.linalg.inv(R_d @ T_z @ R_z)
+            view = resample(sino, M @ coords)[0, 0, :]
             pairs[ia, :, k] = view if k == 0 else view[::-1]
     return pairs
 
@@ -556,7 +537,7 @@ def conjugate_mismatch(pairs):
 
     Parameters
     ----------
-    pairs : (na, nu, n_int, 2) array_like
+    pairs : (na, n_int, nu, 2) array_like
         From helical_conjugate_pairs.
 
     Returns
@@ -586,7 +567,7 @@ def conjugate_cost(params, sino, v_int=0):
     params : (9,) array_like
         na_rot, pitch, ax_shift, ax_tilt, ax_z, prec_phi, prec_theta,
         prec_z, det_tilt.
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Helical sinogram.
     v_int : int or array_like, optional
         Rows to compare. Default is row 0.
@@ -610,7 +591,7 @@ def calib_grid_search(sino, na_rot, pitch, ax_shift=0.0, ax_tilt=0.0,
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Helical sinogram.
     na_rot, pitch, ax_shift, ax_tilt, ax_z, prec_phi, prec_theta, prec_z, \
 det_tilt : float or array_like

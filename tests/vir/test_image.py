@@ -181,3 +181,26 @@ def test_sphere_mask():
     m = masks.sphere_mask((11, 11, 11), 3.0)
     assert m[5, 5, 5] and m[8, 5, 5] and not m[9, 5, 5]
     assert m.sum() == pytest.approx(4/3*np.pi*27, rel=0.15)
+
+
+# ---- edges ------------------------------------------------------------
+def test_filter_sobel_on_ramp():
+    from vir.image.resolution import filter_sobel
+    img = np.add.outer(2.0*np.arange(10), 0.5*np.arange(12))
+    g0, g1 = filter_sobel(img, magnitude=False)
+    # Sobel = central difference (2 x slope) times smoothing weights (4)
+    assert np.allclose(g0[1:-1, 1:-1], 16.0)
+    assert np.allclose(g1[1:-1, 1:-1], 4.0)
+    mag = filter_sobel(img)
+    assert np.allclose(mag[1:-1, 1:-1], np.hypot(16.0, 4.0))
+
+
+def test_filter_sobel_3d_magnitude():
+    from vir.image.resolution import filter_sobel
+    img = np.add.outer(np.add.outer(np.arange(6.0), np.zeros(7)),
+                       np.arange(8.0))
+    mag = filter_sobel(img)
+    # slopes (1, 0, 1); 3-D smoothing weights sum to 16
+    assert mag.shape == img.shape
+    assert np.allclose(mag[1:-1, 1:-1, 1:-1], 32.0*np.sqrt(2.0))
+

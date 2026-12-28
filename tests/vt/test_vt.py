@@ -54,6 +54,31 @@ def test_png_window_and_error(tmp_path):
         vt.write_png(img, tmp_path/"bad", vmin=1.0, vmax=0.0)
 
 
+def test_png_shows_x_across_y_up(tmp_path):
+    img = np.zeros((6, 4))            # nx = 6, ny = 4
+    img[5, 0] = 1.0                   # x max, y min: lower right
+    img[0, 3] = 0.5                   # x min, y max: upper left
+    arr = np.array(Image.open(vt.write_png(img, tmp_path/"o")))
+    assert arr.shape == (4, 6)        # picture rows = y, columns = x
+    assert arr[-1, -1] == 65535       # bottom row, right column
+    assert arr[0, 0] == 32767         # top row, left column
+
+
+def test_gif_frames_x_across_y_up(tmp_path):
+    imgs = np.zeros((2, 6, 4))
+    imgs[:, 5, 0] = 1.0
+    path = vt.write_gif(imgs, tmp_path/"o")
+    with Image.open(path) as im:
+        frame = np.array(im.convert("L"))
+    assert frame.shape == (4, 6) and frame[-1, -1] == 255
+
+
+def test_tiff_is_not_reoriented(tmp_path):
+    img = RNG.random((6, 4)).astype(np.float32)
+    path = vt.write_tiff(img, tmp_path/"t")[0]
+    assert np.array_equal(np.array(Image.open(path)), img)
+
+
 def test_gif_timing(tmp_path):
     path = vt.write_gif(RNG.random((5, 8, 8)), tmp_path/"a", fps=20)
     with Image.open(path) as im:
@@ -97,3 +122,62 @@ def test_import_changes_no_settings():
     importlib.reload(vt.plot)
     assert dict(matplotlib.rcParams) == before
     assert Image.MAX_IMAGE_PIXELS is not None
+
+
+def test_plot_image_draws_x_across_y_up():
+    import matplotlib.pyplot as plt
+    img = np.zeros((6, 4))
+    img[5, 0] = 1.0
+    fig, ax = plt.subplots()
+    vt.plot_image(img, ax=ax, extent=(0.0, 6.0, 0.0, 4.0))
+    shown = ax.images[0].get_array()
+    assert shown.shape == (4, 6)                  # rows = y, columns = x
+    assert shown[0, 5] == 1.0                     # origin lower: row 0 = y 0
+    assert ax.images[0].origin == "lower"
+    assert ax.get_xlim() == (0.0, 6.0) and ax.get_ylim() == (0.0, 4.0)
+    plt.close(fig)
+
+
+def test_plot_image_into_axes_does_not_show_or_save(tmp_path):
+    import matplotlib.pyplot as plt
+    fig, axs = plt.subplots(1, 2)
+    out_fig, out_ax = vt.plot_image(RNG.random((5, 7)), ax=axs[1],
+                                    path=tmp_path/"ignored")
+    assert out_fig is fig and out_ax is axs[1]
+    assert not (tmp_path/"ignored.png").exists()
+    assert plt.fignum_exists(fig.number)
+    plt.close(fig)
+    with pytest.raises(ValueError):
+        vt.plot_image(np.ones((2, 3, 4)))
+
+
+def test_plot_image_grid_transposes_each_image(tmp_path):
+    imgs = np.zeros((2, 6, 4))
+    imgs[:, 5, 0] = 1.0
+    fig, axes = vt.plot_image_grid(imgs, 2, 1, path=tmp_path/"g")
+    for ax in axes.flat:
+        assert ax.images[0].get_array().shape == (4, 6)
+
+
+def test_plot_lines_overlays_into_axes_with_per_line_errors(tmp_path):
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots()
+    x = np.arange(5.0)
+    vt.plot_lines(np.c_[x, 2*x], x, err=np.c_[0.1*x, 0.2*x],
+                  marker="s", linestyle="", color=["C0", "C1"],
+                  labels=["a", "b"], ax=ax, path=tmp_path/"ignored")
+    xs = np.linspace(0, 4, 50)
+    out_fig, out_ax = vt.plot_lines(xs**1.1, xs, color=["C0"], ax=ax)
+    assert out_fig is fig and out_ax is ax
+    assert not (tmp_path/"ignored.png").exists()
+    assert len(ax.containers) == 2                 # two error-bar sets
+    assert len(ax.lines) >= 3
+    seg = ax.containers[1][2][0].get_segments()    # line b's error bars
+    assert np.isclose(seg[4][1, 1] - seg[4][0, 1], 2*0.8)
+    plt.close(fig)
+
+
+def test_plot_lines_shared_error_bars(tmp_path):
+    fig, ax = vt.plot_lines(np.arange(4.0), err=0.5, path=tmp_path/"e")
+    assert (tmp_path/"e.png").exists()
+

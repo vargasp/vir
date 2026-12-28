@@ -254,7 +254,7 @@ def pd_bp_fan_2d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, su=0.0,
 def _pd_p_cone_3d(img, sino, ang_arr, DSO, DSD, du, dv, su, sv, d_pix, bp):
     """fp: sino += A img. bp: img += A^T sino (in place)."""
     nx, ny, nz = img.shape
-    na, nu, nv = sino.shape
+    na, nv, nu = sino.shape
 
     x_bnd_arr = pf.boundspace(nx, d_pix)
     y_bnd_arr = pf.boundspace(ny, d_pix)
@@ -305,7 +305,7 @@ def _pd_p_cone_3d(img, sino, ang_arr, DSO, DSD, du, dv, su, sv, d_pix, bp):
                                                    u_bnd_arr[iu + 1],
                                                    t0, t1, t2, t3)
                             for iv in range(iv0, iv1):
-                                acc += sino[ia, iu, iv]*ov_u*pf.overlap(
+                                acc += sino[ia, iv, iu]*ov_u*pf.overlap(
                                     v_min, v_max, v_bnd_arr[iv],
                                     v_bnd_arr[iv + 1])
                         img[ix, iy, iz] += acc*amp*scl
@@ -316,7 +316,7 @@ def _pd_p_cone_3d(img, sino, ang_arr, DSO, DSD, du, dv, su, sv, d_pix, bp):
                                                        u_bnd_arr[iu + 1],
                                                        t0, t1, t2, t3)
                             for iv in range(iv0, iv1):
-                                sino[ia, iu, iv] += ov_u*pf.overlap(
+                                sino[ia, iv, iu] += ov_u*pf.overlap(
                                     v_min, v_max, v_bnd_arr[iv],
                                     v_bnd_arr[iv + 1])
 
@@ -345,14 +345,14 @@ def pd_fp_cone_3d(img, ang_arr, nu, nv, DSO, DSD, du=1.0, dv=1.0, su=0.0,
 
     Returns
     -------
-    sino : (na, nu, nv) ndarray
+    sino : (na, nv, nu) ndarray
         Bin-averaged line integrals (float32).
     """
     img, ang_arr, du, dv, su, sv, d_pix = pf.as_float32(
         img, ang_arr, du, dv, su, sv, d_pix)
     DSO, DSD = np.float64(DSO), np.float64(DSD)
     pf.check_fov(img.shape, d_pix, DSO)
-    sino = np.zeros((ang_arr.size, nu, nv), dtype=np.float32)
+    sino = np.zeros((ang_arr.size, nv, nu), dtype=np.float32)
     _pd_p_cone_3d(img, sino, ang_arr, DSO, DSD, du, dv, su, sv, d_pix,
                   False)
     return sino
@@ -365,7 +365,7 @@ def pd_bp_cone_3d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, dv=1.0,
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Sinogram.
     ang_arr : (na,) array_like
         Gantry angles [rad].

@@ -12,7 +12,7 @@ nu, nv, du, dv, su, sv, d_pix, DSO, DSD, p, o). Symbols used only here:
                                 isocentre, s = u*DSO/DSD [length]
     gamma             float     fan angle of a ray [rad] (curved detector)
     U                 (...)     (DSO - o)/DSO, distance weight of a voxel
-    q                 (nu,) or (nu, nv)  one filtered view
+    q                 (nu,) or (nv, nu)  one filtered view
     filter_type, cutoff         as in vir.recon.filtration
 
 Conventions
@@ -176,7 +176,7 @@ def fdk_cone_3d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, dv=1.0, su=0.0,
 
     Parameters
     ----------
-    sino : (na, nu, nv) array_like
+    sino : (na, nv, nu) array_like
         Line integrals, flat panel.
     ang_arr : (na,) array_like
         Gantry angles [rad], evenly spaced over 2*pi.
@@ -202,23 +202,22 @@ def fdk_cone_3d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, dv=1.0, su=0.0,
     sino = np.asarray(sino, dtype=float)
     ang_arr = np.asarray(ang_arr, dtype=float)
     _check_coverage(ang_arr, full=True)
-    _, nu, nv = sino.shape
+    _, nv, nu = sino.shape
     ds = du*DSO/DSD
     dt = dv*DSO/DSD
     s0 = censpace(nu, ds, su*ds)[0]
     t0 = censpace(nv, dt, sv*dt)[0]
-    s_arr = censpace(nu, ds, su*ds)[:, np.newaxis]
-    t_arr = censpace(nv, dt, sv*dt)[np.newaxis, :]
+    s_arr = censpace(nu, ds, su*ds)[np.newaxis, :]
+    t_arr = censpace(nv, dt, sv*dt)[:, np.newaxis]
     weight = DSO/np.sqrt(DSO**2 + s_arr**2 + t_arr**2)
-    q_arr = filter_sino((sino*weight).transpose(0, 2, 1), ds, filter_type,
-                        cutoff).transpose(0, 2, 1)
+    q_arr = filter_sino(sino*weight, ds, filter_type, cutoff)
 
     x, y, z = _image_grid(img_shape, d_pix)
     img = np.zeros(img_shape)
     for ang, q in zip(ang_arr, q_arr):
         p = -np.sin(ang)*x + np.cos(ang)*y
         U = (DSO - (np.cos(ang)*x + np.sin(ang)*y))/DSO
-        coords = np.stack([(p/U - s0)/ds, (z/U - t0)/dt])
+        coords = np.stack([(z/U - t0)/dt, (p/U - s0)/ds])
         img += map_coordinates(q, coords, order=1, mode='constant',
                                cval=0.0)/(U*U)
     return (np.pi/(2*ang_arr.size)*img).astype(np.float32)

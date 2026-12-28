@@ -10,6 +10,10 @@ plot    plot_lines, plot_box, plot_image, plot_image_grid,
 files   read_tiff, read_tiff_rows, write_tiff, write_png, write_gif
 ticks   round_sig, float_to_str, multiple_formatter, MultipleTicks
 
+Images are drawn as vir indexes them, img[ix, iy], with x across and y
+up like Cartesian axes; PNG and GIF files are written the same way, and
+TIFF files are not reoriented.
+
 Importing vt changes no matplotlib or Pillow settings. Renamed functions
 and behaviour changes are listed in MIGRATION.md next to this file.
 """

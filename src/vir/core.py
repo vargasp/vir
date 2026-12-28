@@ -1,7 +1,9 @@
 """
-Core helpers used throughout vir: array utilities, evenly spaced
-sampling (sample centres and boundaries on an axis, points on a circle or
-a sphere) and a 2-D polynomial surface fit.
+Core helpers used throughout vir: array utilities (including a robust
+standard deviation), evenly spaced sampling (sample centres and
+boundaries on an axis, points on a circle or a sphere) and fits: a 2-D
+polynomial surface, outlier-resistant linear least squares, and the
+extremum of a sweep (parabola or V).
 
 Variables
 ---------
@@ -27,6 +29,25 @@ import numpy as np
 # ----------------------------------------------------------------------------
 # Array utilities
 # ----------------------------------------------------------------------------
+def robust_std(a):
+    """
+    Return the robust standard deviation 1.4826*median(|a - median(a)|),
+    which equals the standard deviation for Gaussian data and ignores
+    outliers.
+
+    Parameters
+    ----------
+    a : array_like
+        Values (any shape).
+
+    Returns
+    -------
+    float
+    """
+    a = np.asarray(a)
+    return float(1.4826*np.median(np.abs(a - np.median(a))))
+
+
 def as_vector(v, n, dtype=float):
     """
     Return a scalar or sequence as a 1-D array of length n.
@@ -226,3 +247,140 @@ def polyfit2d(x, y, z, kx=3, ky=3, order=None):
             cols.append((xg**i*yg**j).ravel())
     return np.linalg.lstsq(np.column_stack(cols),
                            np.ravel(np.asarray(z, dtype=float)), rcond=None)
+
+
+def huber_lstsq(X, y, w=None, n_iter=8, c=2.5):
+    """
+    Fit a linear model by weighted least squares that down-weights
+    outliers (Huber weights, iteratively reweighted).
+
+    Each pass scales the weights of residuals beyond c robust standard
+    deviations by c*sigma/|r|.
+
+    Parameters
+    ----------
+    X : (n, k) array_like
+        Design matrix.
+    y : (n,) array_like
+        Data.
+    w : (n,) array_like, optional
+        Prior weights (e.g. 1/variance or a quality score). Default is 1.
+    n_iter : int, optional
+        Reweighting passes. Default is 8.
+    c : float, optional
+        Huber threshold [robust standard deviations]. Default is 2.5.
+
+    Returns
+    -------
+    coef : (k,) ndarray
+        Fitted coefficients.
+    r : (n,) ndarray
+        Residuals y - X @ coef.
+    sigma : float
+        Robust standard deviation of the residuals.
+    cov : (k, k) ndarray
+        Covariance of coef.
+    """
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    w = np.ones(y.size) if w is None else np.asarray(w, dtype=float)
+    ww = w.copy()
+    for _ in range(n_iter):
+        sw = np.sqrt(ww)
+        coef = np.linalg.lstsq(X*sw[:, np.newaxis], y*sw, rcond=None)[0]
+        r = y - X @ coef
+        sigma = robust_std(r) + 1e-12
+        u = np.abs(r)/(c*sigma)
+        ww = w*np.where(u <= 1, 1.0, 1.0/np.maximum(u, 1e-300))
+    A = X*np.sqrt(ww)[:, np.newaxis]
+    dof = max(y.size - X.shape[1], 1)
+    cov = (np.linalg.pinv(A.T @ A)*(np.sum(ww*r**2)/dof)
+           / max(ww.mean(), 1e-12))
+    return coef, r, sigma, cov
+
+
+def parabola_vertex(x, y):
+    """
+    Return the vertex of a parabola fitted to all points by least squares.
+
+    Fitting the whole curve is steadier than a 3-point fit when single
+    points jitter.
+
+    Parameters
+    ----------
+    x, y : (n,) array_like
+        Samples, n >= 3.
+
+    Returns
+    -------
+    x0 : float
+        Vertex position; the x of the smallest y when the parabola opens
+        downwards (k <= 0).
+    x0_err : float
+        Standard error of x0 (NaN when k <= 0).
+    k : float
+        Curvature: y ~ e + b*(x - mean) + k*(x - mean)^2.
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    xm = x.mean()
+    X = np.column_stack([np.ones_like(x), x - xm, (x - xm)**2])
+    coef = np.linalg.lstsq(X, y, rcond=None)[0]
+    _, b, k = coef
+    if k <= 0:
+        return float(x[np.argmin(y)]), float('nan'), float(k)
+    x0 = xm - b/(2*k)
+    res = y - X @ coef
+    dof = max(x.size - 3, 1)
+    cov = np.linalg.pinv(X.T @ X)*(res @ res)/dof
+    g = np.array([0.0, -1/(2*k), b/(2*k*k)])             # d x0 / d coef
+    return float(x0), float(np.sqrt(max(g @ cov @ g, 0.0))), float(k)
+
+
+def fit_vee(x, y, minimum=True):
+    """
+    Return the extremum of a sweep by fitting a smooth V (hyperbola),
+    a + b*sqrt((x - e)^2 + w^2).
+
+    The V is a parabola near the optimum and grows linearly away from it,
+    as most cost curves of an offset do.
+
+    Parameters
+    ----------
+    x, y : (n,) array_like
+        Sweep, x increasing.
+    minimum : bool, optional
+        Find a minimum (True) or a maximum. Default is True.
+
+    Returns
+    -------
+    e : float or None
+        Extremum position; None if it is at (or the fit sticks to) an end
+        of the sweep, or the fit fails.
+    e_err : float or None
+        Standard error of e (at least 0.01).
+    """
+    from scipy.optimize import curve_fit
+    x = np.asarray(x, dtype=float)
+    yy = np.asarray(y, dtype=float)*(1 if minimum else -1)
+    k = int(np.argmin(yy))
+    if k == 0 or k == x.size - 1:
+        return None, None
+
+    def vee(t, a, b, e, w):
+        return a + b*np.sqrt((t - e)**2 + w**2)
+
+    span = float(np.ptp(x))
+    try:
+        p0 = [yy.min(), (yy.max() - yy.min())/(span/2 + 1e-9), x[k], 0.3]
+        p, cov = curve_fit(vee, x, yy, p0=p0,
+                           bounds=([-np.inf, 0, x[0], 1e-3],
+                                   [np.inf, np.inf, x[-1], span]),
+                           maxfev=5000)
+        err = (float(np.sqrt(max(cov[2, 2], 0)))
+               if np.all(np.isfinite(cov)) else 0.5)
+    except (RuntimeError, ValueError):
+        return None, None
+    if min(p[2] - x[0], x[-1] - p[2]) < 1e-3:
+        return None, None
+    return float(p[2]), max(err, 0.01)
