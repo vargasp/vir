@@ -24,7 +24,7 @@ import sys
 import matplotlib.pyplot as plt
 import numpy as np
 
-from vir.acq import Detector, Grid, Scan, ray_ends_circular, ray_ends_square
+from vir.acq import Detector, Grid, Scan, ray_ends_circular
 from _example import Example
 
 EX = Example(sys.argv[1:])
@@ -117,23 +117,26 @@ def panel_helical(ax):
                  "z_arr per view; bars: detector z extent", fontsize=9)
 
 
-def panel_square(ax):
-    dist = 20.0
-    u_arr = np.linspace(-12, 12, 7)
-    pt_src, pt_trg = ray_ends_square(u_arr, dist, [np.radians(70.0)],
-                                     reach=2.2)
-    colours = ("tab:blue", "tab:orange", "tab:green", "tab:red")
-    for side, col in enumerate(colours):
+def panel_line(ax):
+    """Line (translational) geometry of vir.proj.*_line, seen from above."""
+    DSO, DSD = 20.0, 30.0
+    src_p_arr = np.array([-8.0, 0.0, 8.0])
+    u_arr = np.linspace(-6, 6, 5)
+    colours = ("tab:blue", "tab:orange", "tab:green")
+    pt_src = np.zeros((src_p_arr.size, u_arr.size, 2))
+    pt_trg = np.zeros_like(pt_src)
+    for i, (p, col) in enumerate(zip(src_p_arr, colours)):
+        pt_src[i] = (DSO, p)
+        pt_trg[i, :, 0] = DSO - DSD
+        pt_trg[i, :, 1] = p + u_arr
         for k in range(u_arr.size):
-            ax.annotate("", xy=pt_trg[k, 0, side, :2],
-                        xytext=pt_src[k, 0, side, :2],
-                        arrowprops=dict(arrowstyle="->", color=col,
-                                        lw=0.7))
-        ax.plot(pt_src[:, 0, side, 0], pt_src[:, 0, side, 1], "-",
-                color=col, lw=4, label=f"side {side}")
-    ax.legend(fontsize=7, loc="center left", bbox_to_anchor=(1.0, 0.5))
-    ax.set_title("ray_ends_square: four detector sides,\nrays at 70 deg "
-                 "from each side's x axis", fontsize=9)
+            ax.annotate("", xy=pt_trg[i, k], xytext=pt_src[i, k],
+                        arrowprops=dict(arrowstyle="->", color=col, lw=0.7))
+    ax.axvline(DSO, color="k", lw=3)
+    ax.axvline(DSO - DSD, color="0.5", lw=3)
+    ax.add_patch(plt.Rectangle((-6, -6), 12, 12, fill=False, ls="--"))
+    ax.set_title("*_line: sources at x = DSO, detector at x = DSO - DSD,\n"
+                 "bin u at y = p + u (other sides: np.rot90)", fontsize=9)
     return pt_src, pt_trg
 
 
@@ -146,7 +149,7 @@ def main():
     p_src, p_trg = panel_par(axs[0], grid, det)
     f_src, f_trg = panel_fan(axs[1], grid, det, DSO, DSD)
     panel_helical(axs[2])
-    s_src, s_trg = panel_square(axs[3])
+    s_src, s_trg = panel_line(axs[3])
     for ax in axs[[0, 1, 3]]:
         ax.set_aspect("equal")
         ax.set_xlabel("x")
@@ -177,10 +180,8 @@ def main():
              np.isclose(scan.z_arr[int(scan.na_rot)] - scan.z_arr[0], 8.0))
     EX.check("helical: z_arr is centred on 0",
              np.isclose(scan.z_arr.mean(), 0.0))
-    EX.check("square: side 0 lies at y = -dist",
-             np.allclose(s_src[:, 0, 0, 1], -20.0))
-    EX.check("square: side 1 is side 0 reflected about y = x",
-             np.allclose(s_src[:, 0, 1, :2], s_src[:, 0, 0, 1::-1]))
+    EX.check("line: every ray crosses DSD in x, keeping u in y",
+             np.allclose(s_src[..., 0] - s_trg[..., 0], 30.0))
     EX.check("grid edges span the image",
              np.isclose(grid.x_bnd_arr[-1] - grid.x_bnd_arr[0], 32.0))
     return EX.finish()

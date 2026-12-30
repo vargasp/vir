@@ -5,7 +5,7 @@ import warnings
 import numpy as np
 import pytest
 
-from vir.acq import Detector, Grid, Scan, ray_ends_circular, ray_ends_square
+from vir.acq import Detector, Grid, Scan, ray_ends_circular
 from vir.image.masks import circle_mask, mask_outside_circle
 
 
@@ -91,14 +91,6 @@ def test_cone_rays_in_sinogram_order():
     with pytest.raises(ValueError, match="1-D"):
         ray_ends_circular(np.zeros((5, 2)), [0.0], "cone", DSO=50.0,
                           DSD=80.0, v_arr=v_arr)
-
-
-def test_square_ring_shapes_and_sides():
-    pt_src, pt_trg = ray_ends_square(np.linspace(-1, 1, 5), 3.0,
-                                     np.linspace(0.2, 1.2, 4))
-    assert pt_src.shape == pt_trg.shape == (5, 4, 4, 3)
-    assert np.allclose(pt_src[:, :, 0, 1], -3.0)
-    assert np.allclose(np.linalg.norm(pt_trg - pt_src, axis=-1), 15.0)
 
 
 def test_masks_symmetric_and_filled():

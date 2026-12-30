@@ -99,3 +99,20 @@ def test_etendue_of_small_elements_matches_far_field():
 
 def test_pyramid_effective_area_of_facing_square():
     assert ag.pyramid_effective_area([0, 0, 0], SQUARE) == pytest.approx(4.0)
+
+
+def test_line_polyhedron_inter_gives_box_chords():
+    from vir.proj import analytic_sino as asn
+    P = asn.box_planes(np.array([0.5, -1.0, 2.0]), np.array([4.0, 2.0, 6.0]))
+    L = ag.line_from_points([[-10.0, -1.0, 2.0], [-10.0, 5.0, 2.0]],
+                            [[10.0, -1.0, 2.0], [10.0, 5.0, 2.0]])
+    t_entry, t_exit = ag.line_polyhedron_inter(L, P)
+    assert np.allclose(t_entry[0]*20 - 10, -1.5)
+    assert np.allclose(t_exit[0]*20 - 10, 2.5)
+    assert t_exit[1] <= t_entry[1]                 # misses the box
+    pt_src = RNG.normal(size=(50, 3))*4
+    pt_trg = RNG.normal(size=(50, 3))*4
+    t0, t1 = ag.line_polyhedron_inter(ag.line_from_points(pt_src, pt_trg), P)
+    chord = np.where(t1 > t0, (t1 - t0), 0)*np.linalg.norm(pt_trg - pt_src,
+                                                          axis=-1)
+    assert np.allclose(chord, asn.polyhedron_chords(P, pt_src, pt_trg))

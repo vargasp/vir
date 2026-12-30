@@ -131,13 +131,16 @@ def test_sirt_matches_formula_on_matrix():
 def test_sirt_converges_and_checks_inputs():
     vol = np.zeros((6, 6, 4), np.float32)
     vol[2:4, 1:5, 1:3] = 1.0
-    args = (9, 6, 5, 3, 15.0, 27.0)
+    src = (np.linspace(-2.0, 2.0, 5), np.linspace(-1.0, 1.0, 3))
 
     def fp(x):
-        return dd.dd_fp_square(x, *args)
+        return np.stack([dd.dd_fp_line(np.rot90(x, -k, axes=(0, 1)), 9, 6,
+                                       *src, 15.0, 27.0) for k in range(4)])
 
     def bp(s):
-        return dd.dd_bp_square(s, vol.shape, 15.0, 27.0, norm=False)
+        return sum(np.rot90(dd.dd_bp_line(s[k], vol.shape, *src, 15.0, 27.0,
+                                          norm=False), k, axes=(0, 1))
+                   for k in range(4))
 
     sino = fp(vol)
     seen = []
@@ -148,3 +151,131 @@ def test_sirt_converges_and_checks_inputs():
     assert np.linalg.norm(fp(img) - sino) < 0.1*np.linalg.norm(sino)
     with pytest.raises(ValueError, match="lam"):
         sirt.sirt(sino, fp, bp, vol.shape, lam=2.5)
+
+
+def test_wls_reaches_weighted_least_squares():
+    from vir.recon import wls
+    rng = np.random.default_rng(3)
+    A = rng.uniform(0, 1, (60, 20)).astype(np.float32)
+    x = rng.uniform(0, 1, 20).astype(np.float32)
+    w = rng.uniform(0.1, 5, 60).astype(np.float32)
+    b = A @ x + rng.normal(size=60).astype(np.float32)/np.sqrt(w)
+    ref = np.linalg.lstsq(A*np.sqrt(w)[:, None], b*np.sqrt(w), rcond=None)[0]
+    misfit = []
+    img = wls.wls(b, lambda v: A @ v, lambda s: A.T @ s, (20,), w,
+                  n_iter=20000, callback=lambda k, x, m:
+                  misfit.append(m) if k <= 50 else None)
+    assert np.allclose(img, ref, atol=1e-4)
+    assert np.all(np.diff(misfit) <= 1e-4*misfit[0])
+    # mask keeps img0 outside, bounds clip
+    mask = np.arange(20) < 10
+    img = wls.wls(b, lambda v: A @ v, lambda s: A.T @ s, (20,), w,
+                  n_iter=50, img0=np.full(20, 0.5), mask=mask,
+                  bounds=(0.0, 0.8))
+    assert np.all(img[10:] == 0.5) and img.min() >= 0 and img.max() <= 0.8
+    sw = np.sqrt(w)
+    img2 = wls.wls(b, lambda v: A @ v, lambda s: A.T @ s, (20,), n_iter=50,
+                   sino_sw=sw, img0=np.full(20, 0.5), mask=mask,
+                   bounds=(0.0, 0.8))
+    assert np.allclose(img, img2)
+    with pytest.raises(ValueError, match="lam"):
+        wls.wls(b, lambda v: A @ v, lambda s: A.T @ s, (20,), w, lam=2.0)
+    with pytest.raises(ValueError, match="one of"):
+        wls.wls(b, lambda v: A @ v, lambda s: A.T @ s, (20,), w, sino_sw=sw)
+
+
+def test_sirt_mask_bounds_prox_and_misfit():
+    rng = np.random.default_rng(6)
+    A = rng.uniform(0, 1, (40, 12))
+    x = rng.uniform(0, 1, 12)
+    b = A @ x
+    mask = np.arange(12) < 8
+    x0 = np.where(mask, 0.0, x)
+    seen = []
+    img = sirt.sirt(b, lambda v: A @ v, lambda s: A.T @ s, (12,), n_iter=3000,
+                    img0=x0, mask=mask, bounds=(0.0, None),
+                    callback=lambda k, im, m: seen.append(m))
+    assert np.allclose(img, x, atol=1e-3)     # outside kept, inside solved
+    assert seen[-1] < 1e-4*seen[0]
+    # Restricting to the mask = SIRT on the masked columns only
+    Am = A[:, mask]
+    ref = sirt.sirt(b - A[:, ~mask] @ x[~mask], lambda v: Am @ v,
+                    lambda s: Am.T @ s, (8,), n_iter=20)
+    img = sirt.sirt(b, lambda v: A @ v, lambda s: A.T @ s, (12,), n_iter=20,
+                    img0=x0, mask=mask)
+    assert np.allclose(img[mask], ref, rtol=1e-5, atol=1e-6)
+    pr = sirt.sirt(b, lambda v: A @ v, lambda s: A.T @ s, (12,), n_iter=5,
+                   prox=lambda im: 0.5*im)
+    assert np.all(np.isfinite(pr))
+
+
+def test_poisson_linearize_weights_are_inverse_variances():
+    from vir.recon import wls
+    rng = np.random.default_rng(4)
+    n0, dn0 = 50.0, -2.0
+    n = rng.poisson(n0, 200000)
+    resid, weight = wls.poisson_linearize(n, n0, dn0)
+    assert resid.mean() == pytest.approx(0.0, abs=0.01)
+    assert resid.var()*weight[0] == pytest.approx(1.0, rel=0.02)
+    r, w = wls.poisson_linearize([3, 3], [0.0, 4.0], [-1.0, 0.0])
+    assert np.all(r == 0) and np.all(w == 0)
+
+
+def test_tv_prox_denoises_and_respects_mask():
+    from vir.recon import tv
+    rng = np.random.default_rng(5)
+    img = np.zeros((30, 30, 12), np.float32)
+    img[8:20, 10:22, 3:9] = -1.0
+    noisy = img + rng.normal(0, 0.3, img.shape).astype(np.float32)
+    u, p = tv.tv_prox(noisy, 0.2, n_iter=100)
+    rms = lambda a: np.sqrt(np.mean(a**2))
+    assert rms(u - img) < 0.3*rms(noisy - img)
+    assert tv.tv_norm(u) < tv.tv_norm(noisy)
+    u2, _ = tv.tv_prox(noisy, 0.2, n_iter=5, p=p)    # warm start continues
+    assert np.abs(u2 - u).max() < 0.05
+    # A step on the mask boundary is not penalised
+    step = np.zeros((10, 10), np.float32)
+    step[5:] = 1.0
+    mask = np.zeros((10, 10), bool)
+    mask[:5] = True
+    assert tv.tv_norm(step, mask) == 0.0
+    v, _ = tv.tv_prox(step, 0.5, mask=mask)
+    assert np.allclose(v, step)
+
+
+def test_wls_callback_takes_two_or_three_arguments():
+    from vir.recon import wls
+    rng = np.random.default_rng(7)
+    A = rng.uniform(0, 1, (30, 10))
+    b = A @ rng.uniform(0, 1, 10)
+    two, three = [], []
+    kw = dict(sino_w=np.ones(30), n_iter=4)
+    wls.wls(b, lambda v: A @ v, lambda s: A.T @ s, (10,),
+            callback=lambda k, im: two.append(k), **kw)
+    wls.wls(b, lambda v: A @ v, lambda s: A.T @ s, (10,),
+            callback=lambda k, im, m: three.append(m), **kw)
+    assert two == [1, 2, 3, 4]
+    assert len(three) == 4 and three[-1] < three[0]
+
+
+def test_make_prox_warm_starts_and_resets():
+    from vir.recon import tv
+    rng = np.random.default_rng(8)
+    img = np.zeros((20, 20), np.float32)
+    img[5:15, 5:15] = 1.0
+    noisy = img + rng.normal(0, 0.3, img.shape).astype(np.float32)
+    prox = tv.make_prox(0.2, n_iter=10)
+    for _ in range(10):                  # 10 warm-started calls of 10 ...
+        u = prox(noisy)
+    ref, _ = tv.tv_prox(noisy, 0.2, n_iter=100)  # ... = one call of 100
+    assert np.allclose(u, ref, atol=1e-5)
+    prox.reset()
+    first, _ = tv.tv_prox(noisy, 0.2, n_iter=10)
+    assert np.allclose(prox(noisy), first)
+    assert prox(np.zeros((4, 4), np.float32)).shape == (4, 4)  # new shape
+    # In a reconstruction
+    A = rng.uniform(0, 1, (300, 16))
+    x = sirt.sirt(A @ img[:4, :4].ravel(), lambda v: A @ v.ravel(),
+                  lambda s: (A.T @ s).reshape(4, 4), (4, 4), n_iter=5,
+                  prox=tv.make_prox(0.01))
+    assert x.shape == (4, 4) and np.all(np.isfinite(x))

@@ -8,7 +8,7 @@ Modules
 rd              ray-driven: Amanatides-Woo exact lengths or Joseph
                 interpolation (rd_fp_par_2d, rd_bp_cone_3d, ...)
 pd              pixel-driven separable footprint (pd_fp_fan_2d, ...)
-dd              distance-driven (dd_fp_par_2d, dd_bp_square, ...)
+dd              distance-driven (dd_fp_par_2d, dd_bp_line, ...)
 pf              primitives shared by rd, pd and dd (grids, rays,
                 overlaps, the numba fallback)
 analytic_sino   exact sinograms of circles, ellipses, spheres and convex

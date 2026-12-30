@@ -31,13 +31,24 @@ has its own notes, with old and new names and, most important, the
 ### Code written against the first reset package
 
 The first reset package (December 2026) ordered 3-D sinograms
-`(na, nu, nv)`. They are now `(na, nv, nu)` everywhere in vir, the
-square geometry `(4, nsrc_p, nsrc_z, nv, nu)`, cone rays from
-`vir.acq.ray_ends_circular` `(na, nv, nu, 3)`, and the calibration
+`(na, nu, nv)`. They are now `(na, nv, nu)` everywhere in vir, cone rays
+from `vir.acq.ray_ends_circular` `(na, nv, nu, 3)`, and the calibration
 matrices and centres `(view, v, u)`. Code that indexed `sino[:, :, iv]`
 needs `sino[:, iv, :]`; arrays saved from that package convert with
 `np.swapaxes(sino, -1, -2)`. Function arguments did not change. 2-D
 sinograms `(na, nu)` are unaffected.
+
+### The square geometry left vir
+
+The four-sided square (translational) geometry, `dd_fp_square`,
+`rd_fp_square`, `sphere_sino_square`, `polyhedron_sino_square`,
+`ray_ends_square` and `scripts/sirt_square.py`, moved to the EGP project.
+vir now has the one-sided **line geometry** (`*_fp_line`, `*_bp_line`,
+`*_sino_line`), with irregular source positions, wide sources split into
+sourcelets and per-bin sourcelet masks; EGP builds the square from four
+line calls. New in the same change: `voxelize_polyhedron`,
+`line_polyhedron_inter`, `vir.recon.wls` and `vir.recon.tv`. See
+`src/vir/MIGRATION.md`, section "Square geometry -> line geometry".
 
 ## Where each old vir file went
 

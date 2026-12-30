@@ -183,7 +183,7 @@ def test_plot_lines_shared_error_bars(tmp_path):
 
 
 
-# ---- vt.resolution -----------------------------------------------------------
+# ---- vt.resolution ----------------------------------------------------------
 def test_resolution_graphs(tmp_path):
     pos = np.linspace(-5, 5, 11)
     prof = [(pos, np.exp(-pos**2/4), np.linspace(-5, 5, 50),

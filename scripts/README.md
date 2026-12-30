@@ -22,7 +22,7 @@ All of them take about a minute without numba.
 | Example | What it shows |
 |---|---|
 | `vir_core.py` | `vir` core and `vir.coords`: pixel centres and edges (`censpace`, `boundspace`), how `img[ix, iy]` is drawn, `rebin`, polar and spherical coordinates, `sample_circle`, `sample_sphere`, `polyfit2d` |
-| `vir_acq.py` | `vir.acq`: the gantry (source, detector, the u axis) for parallel and fan beams, helical source paths for several pitches, the square geometry |
+| `vir_acq.py` | `vir.acq`: the gantry (source, detector, the u axis) for parallel and fan beams, helical source paths for several pitches |
 | `vir_affine.py` | `vir.affine`: translation, rotation and scaling about the corner and the centre, the order of a product, 3-D rotations, homographies (tilts) |
 | `vir_analytic_geom.py` | `vir.analytic_geom`: line and plane intersections with a sphere; solid angle and etendue against Monte Carlo |
 | `vir_phantoms.py` | `vir.phantoms`: partial-volume circles and spheres (exact totals), a `Phantom` of several spheres |

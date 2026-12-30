@@ -90,8 +90,10 @@ transpose before another can use its output.
   detector bin (weights, ray end points, frustum volumes) uses the same
   `(nv, nu)` order. Function arguments keep the order
   `(nu, nv, du, dv, su, sv)`.
-- **Square (translational) geometry:** `(4, nsrc_p, nsrc_z, nv, nu)` for
-  `rd`, `dd` and `analytic_sino`.
+- **Line (translational) geometry:** `(nsrc_p, nsrc_z, nv, nu)` for
+  `rd`, `dd` and `analytic_sino`: one bank of sources on the plane
+  x = DSO facing a parallel detector bank at x = DSO - DSD. Views from
+  other sides are the same call on `np.rot90(img, -k, axes=(0, 1))`.
 - **Gantry:** the source sits at `DSO*(cos ang, sin ang, 0)` and the
   detector centre opposite it. The `u` axis is `(-sin ang, cos ang)` and
   `v` is z. Parallel-beam rays travel along `(cos ang, sin ang)`.

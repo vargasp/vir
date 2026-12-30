@@ -308,6 +308,50 @@ def line_plane_inter(L, P):
     return np.where(in_plane[..., np.newaxis], np.inf, pt)
 
 
+def line_polyhedron_inter(L, P, eps=1e-9):
+    """
+    Return where line(s) enter and leave a convex polyhedron.
+
+    Parameters
+    ----------
+    L : (2, 3) or (..., 2, 3) array_like
+        Lines [r_org, r_vec].
+    P : (n_pl, 4) array_like
+        The polyhedron as planes [nx, ny, nz, d] with the inside
+        n.x <= d (any |n|).
+    eps : float, optional
+        A line is parallel to a plane when |r_vec.n| < eps*|r_vec|*|n|.
+        Default is 1e-9.
+
+    Returns
+    -------
+    t_entry, t_exit : () or (...) ndarray
+        Line parameters of the entry and exit points; t_exit <= t_entry
+        where a line misses. The chord is (t_exit - t_entry)*|r_vec|.
+    """
+    L = np.asarray(L, dtype=float)
+    P = np.asarray(P, dtype=float).reshape(-1, 4)
+    r_org = L[..., 0, :]
+    r_vec = L[..., 1, :]
+    r_len = np.linalg.norm(r_vec, axis=-1)
+    t_entry = np.full(r_len.shape, -np.inf)
+    t_exit = np.full(r_len.shape, np.inf)
+    for plane in P:
+        n, d = plane[:3], plane[3]
+        num = d - r_org @ n
+        den = r_vec @ n
+        parallel = np.abs(den) < eps*r_len*np.linalg.norm(n)
+        t = np.divide(num, den, out=np.zeros_like(den), where=~parallel)
+        t_entry = np.where(~parallel & (den < 0), np.maximum(t_entry, t),
+                           t_entry)
+        t_exit = np.where(~parallel & (den > 0), np.minimum(t_exit, t),
+                          t_exit)
+        outside = parallel & (num < 0)
+        t_entry = np.where(outside, np.inf, t_entry)
+        t_exit = np.where(outside, -np.inf, t_exit)
+    return t_entry, t_exit
+
+
 # ----------------------------------------------------------------------------
 # Spheres
 # ----------------------------------------------------------------------------

@@ -9,10 +9,12 @@ Usage: python -I compare_step4.py ORIG_VIR NEW_SRC MOVED_OUT
 Runs without numba (slowly) or with it.
 
 The old 3-D projectors and analytic sinograms were (na, nu, nv) (rd's
-square geometry (4, p, z, nu, nv)); the new ones are (na, nv, nu)
-(square (4, p, z, nv, nu)), so old results are compared through sw(),
-which swaps the last two axes. The old dd and analytic square sinograms
-were (p, z, nv, nu, 4): only the side axis moves.
+square geometry (4, p, z, nu, nv)); the new ones are (na, nv, nu), so old
+results are compared through sw(), which swaps the last two axes. The old
+dd and analytic square sinograms were (p, z, nv, nu, 4). The square
+geometry left vir: side k of it is the new line geometry applied to
+np.rot90(vol, -k, axes=(0, 1)), with sources at censpace(nsrc, dsrc,
+ssrc), which is how it is checked here.
 """
 
 import importlib.util
@@ -42,10 +44,9 @@ import oldvir.proj.dd as o_dd  # noqa: E402
 import oldvir.proj.pd as o_pd  # noqa: E402
 import oldvir.proj.rd as o_rd  # noqa: E402
 
-import dd_detector as egp  # noqa: E402
 from vir import phantoms
 from vir.proj import analytic_sino as asn  # noqa: E402
-from vir.proj import dd, pd, rd  # noqa: E402
+from vir.proj import dd, pd, pf, rd  # noqa: E402
 from vir.recon import filtration, sirt  # noqa: E402
 
 o_ft = {}
@@ -119,18 +120,32 @@ check("dd fp cone upsample=2 (was sample=2)",
 sq = dict(du=1.1, dv=1.2, dsrc_p=0.7, dsrc_z=0.9, su=0.2, sv=0.1,
           ssrc_p=0.3, ssrc_z=-0.2)
 args = (9, 7, 5, 3, 20.0, 35.0)
+ln = dict(du=1.1, dv=1.2, su=0.2, sv=0.1)
+src = (pf.censpace(5, 0.7, 0.3), pf.censpace(3, 0.9, -0.2))
+
+
+def rot(x, k):
+    """Volume seen from side k of the old square geometry."""
+    return np.rot90(x, -k, axes=(0, 1))
+
+
+def square(fp, x, *a, **kw):
+    """Old square layout (4, p, z, nv, nu) from four line calls."""
+    return np.stack([fp(rot(x, k), *a, **kw) for k in range(4)])
+
+
 s_old = o_dd.dd_fp_square(vol, *args, **sq)
-check("dd fp square = old with the side axis first (4,p,z,nv,nu)",
-      dd.dd_fp_square(vol, *args, **sq), np.moveaxis(s_old, 4, 0))
-check("dd bp square", dd.dd_bp_square(np.moveaxis(s_old, 4, 0),
-                                      vol.shape, 20.0, 35.0, **sq),
-      o_dd.dd_bp_square(s_old, vol.shape, 20.0, 35.0, **sq))
-check("rd fp square = old (4,p,z,nu,nv) swapped",
-      rd.rd_fp_square(vol, *args, **sq), sw(o_rd.aw_fp_square(vol, *args,
-                                                               **sq)))
-s = rng.random((4, 5, 3, 7, 9))
-check("rd bp square", rd.rd_bp_square(s, vol.shape, 20.0, 35.0, **sq),
-      o_rd.aw_bp_square(sw(s), vol.shape, 20.0, 35.0, **sq))
+check("dd fp line x4 (rot90 -k) = old square, side axis first",
+      square(dd.dd_fp_line, vol, 9, 7, *src, 20.0, 35.0, **ln),
+      np.moveaxis(s_old, 4, 0))
+check("dd bp line x4 = old dd_bp_square",
+      sum(np.rot90(dd.dd_bp_line(np.moveaxis(s_old, 4, 0)[k], vol.shape,
+                                 *src, 20.0, 35.0, norm=False, **ln), k,
+                   axes=(0, 1)) for k in range(4)),
+      o_dd.dd_bp_square(s_old, vol.shape, 20.0, 35.0, norm=False, **sq))
+check("rd fp line x4 = old (4,p,z,nu,nv) swapped",
+      square(rd.rd_fp_line, vol, 9, 7, *src, 20.0, 35.0, **ln),
+      sw(o_rd.aw_fp_square(vol, *args, **sq)))
 
 # ---- analytic sinograms ------------------------------------------------------
 print("analytic_sino")
@@ -149,10 +164,9 @@ for n_sub in (1, 3):
           asn.sphere_sino_cone_3d(S, ang, u, v, DSO, DSD, n_sub=n_sub),
           sw(o_as.analytic_sino_sphere_cone(S, ang, u, v, DSO, DSD,
                                             n_sub=n_sub)))
-check("sphere square (side axis first)",
-      asn.sphere_sino_square(S, *args, **sq, n_sub=2),
-      np.moveaxis(o_as.analytic_sino_sphere_square(S, *args, **sq, n_sub=2),
-                  4, 0))
+check("sphere line = old square side 0",
+      asn.sphere_sino_line(S, 9, 7, *src, 20.0, 35.0, **ln, n_sub=2),
+      o_as.analytic_sino_sphere_square(S, *args, **sq, n_sub=2)[..., 0])
 P = asn.box_planes((0.5, -1, 0.3), (4, 3, 2.5))
 check("cube_planes -> box_planes", P,
       o_as.cube_planes((0.5, -1, 0.3), (4, 3, 2.5)))
@@ -162,9 +176,9 @@ check("polyhedron cone", asn.polyhedron_sino_cone_3d(P, ang, u, v, DSO, DSD,
                                             n_sub=2)))
 check("polyhedron par", asn.polyhedron_sino_par_3d(P, ang, u, v, n_sub=2),
       sw(o_as.analytic_sino_polyhedron_par(P, ang, u, v, n_sub=2)))
-check("polyhedron square", asn.polyhedron_sino_square(P, *args, **sq),
-      np.moveaxis(o_as.analytic_sino_polyhedron_square(P, *args, **sq), 4,
-                  0))
+check("polyhedron line = old square side 0",
+      asn.polyhedron_sino_line(P, 9, 7, *src, 20.0, 35.0, **ln),
+      o_as.analytic_sino_polyhedron_square(P, *args, **sq)[..., 0])
 u_bnd = np.linspace(-8, 8, 9)
 v_bnd = np.linspace(-5, 5, 6)
 check("polyhedron frustum volume",
@@ -245,6 +259,8 @@ v3 = np.zeros((8, 8, 6), np.float32)
 v3[2:6, 3:6, 1:4] = 1
 geo = (11, 8, 6, 3, 12.0, 22.0)
 kw = dict(du=1.0, dv=1.0, dsrc_p=0.7, dsrc_z=0.9, sv=0.5, ssrc_z=-0.3)
+src3 = (pf.censpace(6, 0.7, 0.0), pf.censpace(3, 0.9, -0.3))
+ln3 = dict(du=1.0, dv=1.0, sv=0.5)
 sino_o = o_dd.dd_fp_square(v3, *geo, **kw)
 w_s = o_dd.dd_fp_square(np.ones_like(v3), *geo, **kw)
 w_i = o_dd.dd_bp_square(np.ones(sino_o.shape, np.float32), v3.shape, 12.0,
@@ -255,45 +271,20 @@ for _ in range(1, 5):          # the old loop ran iters - 1 times
     e = np.where(w_s != 0, (sino_o - e)/np.where(w_s != 0, w_s, 1), e)
     upd = o_dd.dd_bp_square(e, v3.shape, 12.0, 22.0, **kw)
     x = x + np.where(w_i != 0, upd/np.where(w_i != 0, w_i, 1), upd)
-new = sirt.sirt(dd.dd_fp_square(v3, *geo, **kw),
-                lambda im: dd.dd_fp_square(im, *geo, **kw),
-                lambda sn: dd.dd_bp_square(sn, v3.shape, 12.0, 22.0,
-                                           norm=False, **kw),
-                v3.shape, n_iter=4, img0=np.full(v3.shape, 1e-5))
+
+
+def fp_sq(im):
+    return square(dd.dd_fp_line, im, 11, 8, *src3, 12.0, 22.0, **ln3)
+
+
+def bp_sq(sn):
+    return sum(np.rot90(dd.dd_bp_line(sn[k], v3.shape, *src3, 12.0, 22.0,
+                                      norm=False, **ln3), k, axes=(0, 1))
+               for k in range(4))
+
+
+new = sirt.sirt(fp_sq(v3), fp_sq, bp_sq, v3.shape, n_iter=4,
+                img0=np.full(v3.shape, 1e-5))
 check("sirt (n_iter=4, img0=1e-5) = old sirt(iters=5)", new, x, tol=1e-5)
-
-# ---- moved out: EGP detector ------------------------------------------------------
-print("moved_out/pyramid/dd_detector.py")
-
-
-class _Geom:
-    """Minimal stand-in for PyramidDetectorGeom."""
-    nBinsY, nBinsZ, nDetElements, dDetElement = 5, 3, 4, 0.5
-    nDetTheta, nDetPhi = 7, 5
-    DetThetas = np.linspace(-1.5, 1.5, 7)
-    DetPhis = np.linspace(-1.0, 1.0, 5)
-    BinsY = np.linspace(-2, 2, 5)
-    BinsZ = np.linspace(0.5, 2.5, 3)
-    DetElementsY = (np.arange(4) - 1.5)*0.5
-    DetElementsZ = (np.arange(4) - 1.5)*0.5
-    det_to_det, DetSrcX, DetTrgX = 30.0, -20.0, -10.0
-    _my = np.random.default_rng(1).random((5, 7, 4)) > 0.3
-    _mz = np.random.default_rng(2).random((3, 5, 4)) > 0.3
-
-    def element_mask_y(self):
-        return self._my
-
-    def element_mask_z(self):
-        return self._mz
-
-
-g = _Geom()
-check("dd_fp_detector", egp.dd_fp_detector(vol, g, 0.6),
-      o_dd.dd_fp_detector(vol, g, 0.6))
-s = rng.random((5, 3, 5, 7, 4)).astype(np.float32)
-check("dd_bp_detector", egp.dd_bp_detector(s, g, vol.shape, 0.6),
-      o_dd.dd_bp_detector(s, g, vol.shape, 0.6))
-h = rng.random((7, 5, 5, 3, 4))
-check("hist_to_dd", egp.hist_to_dd(h), o_dd.hist_to_dd(h))
 
 print(f"{n_check} checks, {n_fail} failed")

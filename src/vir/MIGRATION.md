@@ -19,8 +19,10 @@ section below.
   this order already, so its arrays and stored calibrations carry over
   unchanged. **The old projectors and analytic sinograms used
   `(na, nu, nv)`**: swap the last two axes of their results
-  (`np.swapaxes(old, -1, -2)`). The square geometry is
-  `(4, nsrc_p, nsrc_z, nv, nu)`.
+  (`np.swapaxes(old, -1, -2)`). The square (four-sided translational)
+  geometry left vir for the EGP project; vir keeps one side of it, the
+  line geometry `(nsrc_p, nsrc_z, nv, nu)` (see
+  [Square geometry -> line geometry](#square-geometry---line-geometry-and-the-egp-project)).
 - **Images index as `[ix, iy]` (and `[ix, iy, iz]`)**: Gaussian images,
   polar coordinate maps, `polyfit2d` coefficients and voxelised phantoms
   used `[iy, ix]` in places. Transpose old results to compare.
@@ -58,6 +60,7 @@ Sections:
 - [vir.processing spectra, beam hardening and line integrals](#virprocessing-spectra-beam-hardening-and-line-integrals---xcompy)
 - [vir.sys_mat and vir.proj (rd, pd, dd, pf)](#virsys_mat-and-virproj-rd-pd-dd-pf---virproj)
 - [vir.proj.analytic_sino](#virprojanalytic_sino)
+- [Square geometry -> line geometry](#square-geometry---line-geometry-and-the-egp-project)
 - [vir.intersection_sino](#virintersection_sino---virprojanalytic_sino)
 - [vir.filtration](#virfiltration---virreconfiltration)
 - [Fan-beam FBP in processing/](#fan-beam-fbp-in-processing---virreconfbp)
@@ -288,7 +291,7 @@ no longer needed, and the OpenCV drafts moved out.
 
 | Old | New | Arguments |
 | --- | --- | --- |
-| `geom_square(BinsX, distY, Angs)` | `ray_ends_square(u_arr, dist, ang_arr, reach=5.0)` | same output |
+| `geom_square(BinsX, distY, Angs)` | EGP `egp.libraries.square_geom.ray_ends_square(u_arr, dist, ang_arr, reach=5.0)` | same output |
 | `geom_circular(DetsY, Views, geom, src_iso, det_iso, DetsZ)` | `ray_ends_circular(u_arr, ang_arr, kind, DSO, DSD, v_arr)` | `geom` -> `kind`; `src_iso` -> `DSO`; `det_iso` -> `DSD - DSO`; `DetsZ` -> `v_arr` |
 
 ### Behaviour changes
@@ -355,15 +358,15 @@ names, the 3-D sinogram layout and the items below changed.
 | `rd.aw_fp_par_2d`, `aw_bp_par_2d` | `vir.proj.rd.rd_fp_par_2d`, `rd_bp_par_2d` | unchanged |
 | `rd.aw_fp_fan_2d`, `aw_bp_fan_2d` | `vir.proj.rd.rd_fp_fan_2d`, `rd_bp_fan_2d` | unchanged |
 | `rd.aw_fp_cone_3d`, `aw_bp_cone_3d` | `vir.proj.rd.rd_fp_cone_3d`, `rd_bp_cone_3d` | unchanged |
-| `rd.aw_fp_square`, `aw_bp_square` | `vir.proj.rd.rd_fp_square`, `rd_bp_square` | unchanged |
-| `rd.aw_p_square` | `vir.proj.rd.rd_fp_square` | `ns_p` -> `nsrc_p`, `ns_z` -> `nsrc_z`, `ds_p` -> `dsrc_p`, `ds_z` -> `dsrc_z` |
+| `rd.aw_fp_square`, `aw_bp_square`, `aw_p_square` | `vir.proj.rd.rd_fp_line`, `rd_bp_line`, called once per side (the square wrappers are in EGP) | see [Square geometry -> line geometry](#square-geometry---line-geometry-and-the-egp-project) |
 | `rd.rd_p_2d`, `rd_p_cone_3d`, `rd_p_square` (kernels) | private `_rd_p_2d`, ... | use the public functions |
 | `pd.pd_fp_*`, `pd_bp_*` | `vir.proj.pd.pd_fp_*`, `pd_bp_*` | unchanged |
 | `pd.pd_p_2d`, `pd_p_cone_3d` (kernels) | private | use the public functions |
-| `dd.dd_fp_par_2d` ... `dd_bp_cone_3d`, `dd_fp_square`, `dd_bp_square` | `vir.proj.dd.` same names | `dd_fp_cone_3d`: `sample` -> `upsample`; `dd_bp_cone_3d` gains `upsample` |
+| `dd.dd_fp_par_2d` ... `dd_bp_cone_3d` | `vir.proj.dd.` same names | `dd_fp_cone_3d`: `sample` -> `upsample`; `dd_bp_cone_3d` gains `upsample` |
+| `dd.dd_fp_square`, `dd_bp_square` | `vir.proj.dd.dd_fp_line`, `dd_bp_line`, once per side (square wrappers in EGP) | see [Square geometry -> line geometry](#square-geometry---line-geometry-and-the-egp-project) |
 | `dd.dd_p_2d`, `dd_p_cone_3d` (kernels) | private | use the public functions |
-| `dd.dd_fp_translational`, `dd_bp_translational` | private `_dd_fp_square`, `_dd_bp_square` | use `dd_fp_square`, `dd_bp_square` |
-| `dd.dd_fp_detector`, `dd_bp_detector`, `dd_valid_mask_detector`, `hist_to_dd`, `dd_to_hist`, `dd_fp_translational_det`, `dd_bp_translational_det` | moved out: `moved_out/pyramid/dd_detector.py`, for the pyramid project | unchanged |
+| `dd.dd_fp_translational`, `dd_bp_translational` | `dd_fp_line`, `dd_bp_line` | |
+| `dd.dd_fp_detector`, `dd_bp_detector`, `dd_valid_mask_detector`, `hist_to_dd`, `dd_to_hist`, `dd_fp_translational_det`, `dd_bp_translational_det` | EGP project, `egp.libraries.dd_detector` (wide sources and sourcelet masks are now `dd_fp_line` options) | unchanged |
 | `pf.as_int32` | removed (unused) | |
 | - | `pf.HAVE_NUMBA`, `pf.block_sum` | new |
 
@@ -374,18 +377,15 @@ names, the 3-D sinogram layout and the items below changed.
   back projectors: `sino[ia]` is a detector frame, rows `v`, columns
   `u`. Convert old arrays with `np.swapaxes(old, 1, 2)`. The argument
   order `(nu, nv, du, dv, su, sv)` is unchanged.
-- **The square geometry is `(4, nsrc_p, nsrc_z, nv, nu)`** for `rd` and
-  `dd`. `rd_fp_square` returned `(4, nsrc_p, nsrc_z, nu, nv)`: swap the
-  last two axes. `dd_fp_square` returned `(nsrc_p, nsrc_z, nv, nu, 4)`:
-  use `np.moveaxis(old, 4, 0)` (back: `np.moveaxis(new, 0, 4)`).
-  `dd_bp_square` raises `ValueError` for an array without 4 sides
-  first.
+- **The square geometry moved to EGP.** Side k of it is the line
+  projector applied to `np.rot90(img, -k, axes=(0, 1))`; old results
+  match to float32 rounding.
 - `dd_bp_cone_3d(..., upsample=k)` is the adjoint of
   `dd_fp_cone_3d(..., upsample=k)`; the old back projector had no such
   option, so the pair was not adjoint when `sample != 1`.
 - The EGP pyramid-detector projector keeps its own layout
-  `(nsrc_p, nsrc_z, nv, nu, 4)` in its new home, so `hist_to_dd` still
-  produces what it reads.
+  `(nsrc_p, nsrc_z, nv, nu, 4)` in EGP, so `hist_to_dd` still produces
+  what it reads.
 
 ---
 
@@ -406,8 +406,8 @@ wrong answer.
 | `analytic_sino_circle_par(s, ang, u, du, n_sub)` | `circle_sino_par_2d(C, ang_arr, u_arr, du, n_sub, rho)` | |
 | `analytic_sino_circle_fan(s, ang, u, DSO, DSD, du, n_sub)` | `circle_sino_fan_2d(C, ang_arr, u_arr, DSO, DSD, du, n_sub, rho)` | |
 | `analytic_sino_sphere_cone(s, ang, u, v, DSO, DSD, du, dv, n_sub)` | `sphere_sino_cone_3d(S, ang_arr, u_arr, v_arr, DSO, DSD, du, dv, n_sub, rho)` | |
-| `analytic_sino_sphere_square(s, ...)` | `sphere_sino_square(S, ...)` | layout, see below |
-| `analytic_sino_polyhedron_square(planes, ...)` | `polyhedron_sino_square(P, ...)` | layout, see below |
+| `analytic_sino_sphere_square(s, ...)` | `sphere_sino_line(S, ...)` once per side (rotate the shape), square wrapper in EGP | see [Square geometry -> line geometry](#square-geometry---line-geometry-and-the-egp-project) |
+| `analytic_sino_polyhedron_square(planes, ...)` | `polyhedron_sino_line(P, ...)` likewise | numba kernel, sourcelets and masks |
 | `analytic_sino_polyhedron_cone(planes, ...)` | `polyhedron_sino_cone_3d(P, ...)` | |
 | `analytic_sino_polyhedron_par(planes, ...)` | `polyhedron_sino_par_3d(P, ...)` | |
 | `analytic_sino_polyhedron_gen(src, det, u_cnt, v_cnt, u_hat, v_hat, planes)` | `polyhedron_chords(P, pt_src, pt_det)` | build `pt_det` yourself |
@@ -434,8 +434,8 @@ wrong answer.
   `polyhedron_frustum_volume` return `(nv, nu)`, and
   `sphere_mean_chords` takes `pt_det` as `(nv, nu, 3)` and returns
   `(..., nv, nu)`.
-- Square-geometry sinograms are `(4, nsrc_p, nsrc_z, nv, nu)` (were
-  `(nsrc_p, nsrc_z, nv, nu, 4)`): `np.moveaxis(old, 4, 0)`.
+- Line-geometry sinograms are `(nsrc_p, nsrc_z, nv, nu)`: one side of
+  the old `(nsrc_p, nsrc_z, nv, nu, 4)`.
 
 ---
 
@@ -525,17 +525,20 @@ checked against analytic phantoms (values 1.0000 inside, 0 outside).
 |---|---|
 | `iter/sirt_dd.py`, `iter/sirt_numba.py`: `sirt(sino, W_sino, W_img, gem_prms, img_prms, src_prms, det_prms, srt_prms)` | `vir.recon.sirt.sirt(sino, fp, bp, img_shape, n_iter, lam, img0, sino_w, nonneg, callback)` |
 | `fast_divide1`, `fast_divide2` | inside `sirt` |
-| test blocks at the end of both files | `moved_out/pyramid/sirt_square.py` |
+| test blocks at the end of both files | EGP `scripts/sirt_square.py` |
 | `iter/siddons.c`, `siddons.h` | `vir/deprecated/` (see [Archived, moved out and deleted files](#archived-moved-out-and-deleted-files)) |
 
-`sirt` takes any forward projector and its adjoint, so the square-geometry
-call becomes
+`sirt` takes any forward projector and its adjoint, so a one-sided
+line-geometry call becomes
 
 ```python
-fp = lambda x: dd.dd_fp_square(x, nu, nv, nsrc_p, nsrc_z, DSO, DSD, **kw)
-bp = lambda s: dd.dd_bp_square(s, img_shape, DSO, DSD, norm=False, **kw)
+fp = lambda x: dd.dd_fp_line(x, nu, nv, src_p_arr, src_z_arr, DSO, DSD, **kw)
+bp = lambda s: dd.dd_bp_line(s, img_shape, src_p_arr, src_z_arr, DSO, DSD,
+                             norm=False, **kw)
 img = sirt.sirt(sino, fp, bp, img_shape, n_iter=50, lam=1.0)
 ```
+
+(the four-sided square version is in EGP, `egp.libraries.square_geom`).
 
 and the weights `W_sino` and `W_img` are computed inside.
 
@@ -908,6 +911,65 @@ the same numbers as the tomo-tools original
 
 Shifts follow one rule everywhere: `s` means `b(x) ~ a(x - s)`, as
 `scipy.ndimage.shift(a, s)`, per array axis.
+
+---
+
+## Square geometry -> line geometry, and the EGP project
+
+The square (four-sided translational) geometry served one project, the
+EGP pyramid muon imager, so it moved there (`egp.libraries.square_geom`).
+vir keeps the general piece: one bank of sources facing one parallel
+detector bank, the **line geometry**. A source sits at `(DSO, p, z)`;
+detector bin `(u, v)` sits at `(DSO - DSD, p + u, z + v)`. Sources are
+given as arrays, so irregular spacing and gaps need no extra options, and
+each source may be a run of width `wsrc_p` x `wsrc_z` split into
+`nsrc_lets` sourcelets, with a mask of which sourcelets each detector
+bin may use. Sinograms are `(nsrc_p, nsrc_z, nv, nu)`; the volume is
+centred on the origin and must lie in front of the sources
+(`nx*d_pix/2 < DSO`).
+
+| Old | New |
+|---|---|
+| `rd_fp_square(img, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix, joseph)` | `rd_fp_line(img, nu, nv, src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv, d_pix, joseph)` with `src_p_arr = pf.censpace(nsrc_p, dsrc_p, ssrc_p)`, likewise z |
+| `rd_bp_square`, `dd_bp_square` | `rd_bp_line`, `dd_bp_line` |
+| `dd_fp_square(...)` | `dd_fp_line(..., wsrc_p=0, wsrc_z=0, nsrc_lets=1, src_lets_mask_p=None, src_lets_mask_z=None)` |
+| `sphere_sino_square`, `polyhedron_sino_square` | `sphere_sino_line`, `polyhedron_sino_line` (same source options; `polyhedron_sino_line` has a numba kernel) |
+| `vir.acq.ray_ends_square` | EGP `square_geom.ray_ends_square` |
+| `scripts/sirt_square.py` | EGP `scripts/sirt_square.py` |
+
+Side k of the old square sinogram (its first axis, or the last for the
+old `dd`) is
+
+```python
+np.rot90(img, -k, axes=(0, 1))          # rotate the volume, not the data
+dd.dd_fp_line(np.rot90(img, -k, axes=(0, 1)), nu, nv, src_p_arr,
+              src_z_arr, DSO, DSD, du, dv, su, sv, d_pix)
+```
+
+and the back projection of side k is `np.rot90(dd_bp_line(...), k,
+axes=(0, 1))`. The four sides together match the old functions to float32
+rounding (rd, dd and both analytic sinograms checked).
+
+New in the same change:
+
+| Function | What it does |
+|---|---|
+| `vir.proj.dd.src_lets_runs` | turns sourcelet masks into runs of valid sourcelets, the form the line projector integrates exactly |
+| `vir.analytic_geom.line_polyhedron_inter(L, P)` | entry and exit parameters of lines through a convex polyhedron |
+| `vir.phantoms.voxelize_polyhedron(P, shape, d_pix, rho, n_quad)` | exact partial-volume voxelisation of a convex polyhedron (break points at vertex heights and edge crossings) |
+| `vir.recon.wls.wls` | weighted least squares (separable-surrogate step) for any projector pair, with a mask, bounds and a proximal step |
+| `vir.recon.wls.poisson_linearize(n, n0, dn0)` | Poisson counts -> linearised residual and inverse-variance weight |
+| `vir.phantoms.mesh_volume`, `voxelize_mesh(tri, shape, d_pix, rho, n_sub)` (read the mesh with `vos.read_stl`) | Triangle meshes (ASCII or binary STL) and their partial-volume voxelisation (exact in z, n_sub x n_sub samples in x, y; holes and overlapping bodies handled by the winding number) |
+| `vir.recon.tv.tv_norm`, `tv_prox` | total variation and its proximal step (masked Chambolle) |
+| `vir.recon.tv.make_prox(lam, mask, n_iter)` | the TV step for the `prox` argument of `sirt` and `wls`, warm-started from its previous call: `prox=tv.make_prox(lam)` |
+
+`sirt` and `wls` share their callback rule: `callback(k, img)`, or
+`callback(k, img, misfit)` when the callback takes three arguments (the
+misfit is only computed then). They also share the order of the
+constraints after each step: prox, then bounds, then mask (the private
+`vir.recon._shared`). The ray-driven line kernel now loops with u
+innermost, like the other kernels; results change only by float32
+rounding.
 
 ---
 

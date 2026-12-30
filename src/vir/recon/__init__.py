@@ -8,11 +8,15 @@ filtration  ramp filters, windows and sinogram filtering
 fbp         filtered back projection: parallel and fan beam (flat or
             curved detector), and FDK cone beam
 sirt        SIRT with any forward and back projector pair
+wls         weighted least squares (separable surrogate) with bounds, a
+            mask and a proximal step; Poisson linearisation of counts
+tv          total variation, its proximal operator (TV denoising) and
+            make_prox, the warm-started step for sirt and wls
 """
 
 import importlib
 
-_MODULES = ("filtration", "fbp", "sirt")
+_MODULES = ("filtration", "fbp", "sirt", "wls", "tv")
 
 __all__ = list(_MODULES)
 

@@ -18,6 +18,8 @@ TV is isotropic: the sum over voxels of the length of the forward-
 difference gradient. With a mask, differences that leave the mask are
 dropped, so the mask's boundary is not penalised (e.g. an object's
 surface when only its interior is reconstructed). Works in 2-D and 3-D.
+make_prox wraps tv_prox for the prox argument of vir.recon.sirt.sirt and
+vir.recon.wls.wls, carrying p from one call to the next.
 """
 
 import numpy as np
@@ -147,3 +149,43 @@ def tv_prox(img, lam, mask=None, n_iter=10, p=None):
             pi /= nrm
     _div(p, dv)
     return img - np.float32(lam)*dv, p
+
+
+def make_prox(lam, mask=None, n_iter=10):
+    """
+    Return a TV proximal step that warm-starts from its previous call.
+
+    Parameters
+    ----------
+    lam : float
+        TV weight [image units x voxels], as in tv_prox.
+    mask : array_like of bool, optional
+        TV counts only differences inside the mask. Default is all.
+    n_iter : int, optional
+        Dual iterations per call. Default is 10.
+
+    Returns
+    -------
+    prox : callable
+        prox(img) -> u (float32), for the prox argument of sirt and wls.
+        The dual variable is kept between calls and reset when the image
+        shape changes; prox.reset() clears it.
+
+    Examples
+    --------
+    >>> img = wls(sino, fp, bp, shape, sino_w=w, prox=make_prox(0.01))
+    """
+    state = {"p": None}
+
+    def prox(img):
+        p = state["p"]
+        if p is not None and p[0].shape != np.shape(img):
+            p = None
+        u, state["p"] = tv_prox(img, lam, mask=mask, n_iter=n_iter, p=p)
+        return u
+
+    def reset():
+        state["p"] = None
+
+    prox.reset = reset
+    return prox

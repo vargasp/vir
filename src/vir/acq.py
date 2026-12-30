@@ -1,7 +1,7 @@
 """
 Scan geometry: the image grid (Grid), the detector (Detector), the scan
 trajectory (Scan), and the end points of a scan's rays for ray tracers and
-analytic projections (ray_ends_circular, ray_ends_square).
+analytic projections (ray_ends_circular).
 
 Variables
 ---------
@@ -23,9 +23,6 @@ DSD, z_arr, pitch, v_arr). Symbols used only here:
     z_int             (n_z,)      z of slices to interpolate [length]
     pt_src, pt_trg    (..., 3)    ray start and end points [length]
     kind              str         "par", "fan" or "cone"
-    dist              float       distance from the centre to each side of
-                                  a square detector ring [length]
-    reach             float       ray length in units of dist (square)
 
 Conventions
 -----------
@@ -582,54 +579,3 @@ def ray_ends_circular(u_arr, ang_arr, kind="par", DSO=None, DSD=None,
                          np.broadcast_to(z, shape)], axis=-1)
 
     return place(x_src, u_src, z_src), place(x_trg, u_trg, z_trg)
-
-
-def ray_ends_square(u_arr, dist, ang_arr, reach=5.0):
-    """
-    Return the end points of the rays of a square ring of four detector
-    arrays, each ray leaving its detector at a set angle.
-
-    Parameters
-    ----------
-    u_arr : (nu,) array_like
-        Detector positions along each side [length].
-    dist : float
-        Distance from the centre to each side [length].
-    ang_arr : (na,) array_like
-        Angle of each line of response from its side's x axis [rad].
-    reach : float, optional
-        Ray length in units of dist, long enough to cross the field of
-        view. Default is 5.0.
-
-    Returns
-    -------
-    pt_src, pt_trg : (nu, na, 4, 3) ndarray
-        Ray start (on the detector) and end points [length] for sides
-        0 to 3.
-
-    Notes
-    -----
-    Side 0 lies at y = -dist with detectors at x = u. Side 1 is side 0
-    reflected about y = x, and sides 2 and 3 are sides 0 and 1 reflected
-    through the centre; each ray direction is reflected with its side.
-    """
-    u_arr = np.asarray(u_arr, dtype=float)
-    ang_arr = np.asarray(ang_arr, dtype=float)
-    nu, na = u_arr.size, ang_arr.size
-    u = np.broadcast_to(u_arr[:, np.newaxis], (nu, na))
-    zero = np.zeros((nu, na))
-
-    # Side 0 start points and directions; the others by reflection
-    x0, y0 = u, np.full((nu, na), -dist)
-    cos_ang = np.broadcast_to(np.cos(ang_arr), (nu, na))
-    sin_ang = np.broadcast_to(np.sin(ang_arr), (nu, na))
-    pt_src = np.stack([np.stack([x0, y0, zero], axis=-1),
-                       np.stack([y0, x0, zero], axis=-1),
-                       np.stack([-x0, -y0, zero], axis=-1),
-                       np.stack([-y0, -x0, zero], axis=-1)], axis=-2)
-    dir_vec = np.stack([np.stack([cos_ang, sin_ang, zero], axis=-1),
-                        np.stack([sin_ang, cos_ang, zero], axis=-1),
-                        np.stack([-cos_ang, -sin_ang, zero], axis=-1),
-                        np.stack([-sin_ang, -cos_ang, zero], axis=-1)],
-                       axis=-2)
-    return pt_src, pt_src + reach*dist*dir_vec

@@ -4,8 +4,8 @@ with Amanatides-Woo stepping (exact intersection lengths) or with Joseph
 sampling (bi/trilinear interpolation at uniform steps).
 
 Geometries: 2-D parallel and fan beam, 3-D circular cone beam, and the
-translational square geometry (four sides, sources moved along each side
-and in z, detector fixed to its source).
+translational line geometry (sources moved along a line and in z,
+detector fixed to its source).
 
 Variables
 ---------
@@ -15,10 +15,8 @@ Symbols used only here:
     joseph            bool      Joseph interpolation instead of exact
                                 Amanatides-Woo lengths
     s_val             float     sinogram value scattered along a ray (bp)
-    n_side            int       sides of the square geometry (4)
-    nsrc_p, nsrc_z    int       source positions along a side and in z
-    dsrc_p, dsrc_z    float     source spacing [length]
-    ssrc_p, ssrc_z    float     source shift [length]
+    src_p_arr         (nsrc_p,) source positions along y [length]
+    src_z_arr         (nsrc_z,) source positions in z [length]
 
 Conventions
 -----------
@@ -26,11 +24,9 @@ As in vir.proj.pf. rd samples the line integral at each bin centre. With
 joseph=True, forward and back projection use the same interpolation
 weights with zero padding, so they are exact adjoints.
 
-Square geometry: side k has its source at -DSO*n_k + p*s_k + z*e_z with
-inward normals n = (-1, 0), (0, -1), (1, 0), (0, 1) and side directions
-s = (0, 1), (-1, 0), (0, -1), (1, 0). Its detector point (u, v) sits at
-the source + DSD*n_k + u*s_k + v*e_z. Sinograms are
-(4, nsrc_p, nsrc_z, nv, nu).
+Line geometry: sources at (DSO, p, z), the gantry source at angle 0,
+with the detector point (u, v) at (DSO - DSD, p + u, z + v). Sinograms
+(nsrc_p, nsrc_z, nv, nu).
 """
 
 import numpy as np
@@ -41,14 +37,6 @@ from vir.proj.pf import njit
 # Joseph sampling step as a fraction of d_pix. The step actually used is
 # shortened so a whole number of samples spans the ray segment.
 JOSEPH_STEP = np.float32(0.5)
-
-# Square geometry: inward normal (towards the detector) and direction
-# along the side, for sides 0 to 3
-_SIDE_NORM_X = np.array([-1.0, 0.0, 1.0, 0.0], dtype=np.float32)
-_SIDE_NORM_Y = np.array([0.0, -1.0, 0.0, 1.0], dtype=np.float32)
-_SIDE_DIR_X = np.array([0.0, -1.0, 0.0, 1.0], dtype=np.float32)
-_SIDE_DIR_Y = np.array([1.0, 0.0, -1.0, 0.0], dtype=np.float32)
-
 
 # ----------------------------------------------------------------------------
 # Amanatides-Woo traversal (fp: return the sum, bp: scatter s_val)
@@ -566,81 +554,64 @@ def rd_bp_cone_3d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, dv=1.0,
 
 
 # ----------------------------------------------------------------------------
-# Translational square geometry, sinogram (4, nsrc_p, nsrc_z, nv, nu)
+# Translational line geometry, sinogram (nsrc_p, nsrc_z, nv, nu)
 # ----------------------------------------------------------------------------
 @njit(fastmath=True, cache=True)
-def _rd_p_square(img, sino, DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv,
-                 ssrc_p, ssrc_z, d_pix, joseph, bp):
-    """fp or bp for the square geometry (in place)."""
+def _rd_p_line(img, sino, src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv,
+               d_pix, joseph, bp):
+    """fp or bp for the line geometry (in place)."""
     nx, ny, nz = img.shape
-    n_side, nsrc_p, nsrc_z, nv, nu = sino.shape
-
+    nsrc_p, nsrc_z, nv, nu = sino.shape
     x_min = -0.5*nx*d_pix
     y_min = -0.5*ny*d_pix
     z_min = -0.5*nz*d_pix
     u_arr = pf.det_censpace(nu, du, su)
     v_arr = pf.det_censpace(nv, dv, sv)
-    src_p_arr = pf.censpace(nsrc_p, dsrc_p, ssrc_p)
-    src_z_arr = pf.censpace(nsrc_z, dsrc_z, ssrc_z)
-
-    for i_side in range(n_side):
-        norm_x = _SIDE_NORM_X[i_side]
-        norm_y = _SIDE_NORM_Y[i_side]
-        side_x = _SIDE_DIR_X[i_side]
-        side_y = _SIDE_DIR_Y[i_side]
-
+    # The detector moves with the source, so the ray direction depends
+    # only on (u, v)
+    r_hat = np.empty((nv, nu, 3))
+    for iv in range(nv):
         for iu in range(nu):
-            # The detector moves with the source, so the ray direction
-            # depends only on (u, v)
-            r_x_vec = DSD*norm_x + u_arr[iu]*side_x
-            r_y_vec = DSD*norm_y + u_arr[iu]*side_y
+            inv_len = 1.0/np.sqrt(DSD*DSD + u_arr[iu]*u_arr[iu]
+                                  + v_arr[iv]*v_arr[iv])
+            r_hat[iv, iu, 0] = -DSD*inv_len
+            r_hat[iv, iu, 1] = u_arr[iu]*inv_len
+            r_hat[iv, iu, 2] = v_arr[iv]*inv_len
+    for i_sp in range(nsrc_p):
+        for i_sz in range(nsrc_z):
             for iv in range(nv):
-                r_z_vec = v_arr[iv]
-                inv_len = 1.0/np.sqrt(r_x_vec*r_x_vec + r_y_vec*r_y_vec
-                                      + r_z_vec*r_z_vec)
-                r_x_hat = r_x_vec*inv_len
-                r_y_hat = r_y_vec*inv_len
-                r_z_hat = r_z_vec*inv_len
-
-                for i_sp in range(nsrc_p):
-                    r_x_org = -DSO*norm_x + src_p_arr[i_sp]*side_x
-                    r_y_org = -DSO*norm_y + src_p_arr[i_sp]*side_y
-                    for i_sz in range(nsrc_z):
-                        val = _ray_3d(img, sino[i_side, i_sp, i_sz, iv, iu],
-                                      r_x_org, r_y_org, src_z_arr[i_sz],
-                                      r_x_hat, r_y_hat, r_z_hat,
-                                      x_min, -x_min, y_min, -y_min,
-                                      z_min, -z_min, d_pix, joseph, bp)
-                        if not bp:
-                            sino[i_side, i_sp, i_sz, iv, iu] = val
+                for iu in range(nu):
+                    val = _ray_3d(img, sino[i_sp, i_sz, iv, iu], DSO,
+                                  src_p_arr[i_sp], src_z_arr[i_sz],
+                                  r_hat[iv, iu, 0], r_hat[iv, iu, 1],
+                                  r_hat[iv, iu, 2],
+                                  x_min, -x_min, y_min, -y_min,
+                                  z_min, -z_min, d_pix, joseph, bp)
+                    if not bp:
+                        sino[i_sp, i_sz, iv, iu] = val
 
 
-def rd_fp_square(img, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0,
-                 dsrc_p=1.0, dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0,
-                 ssrc_z=0.0, d_pix=1.0, joseph=False):
+def rd_fp_line(img, nu, nv, src_p_arr, src_z_arr, DSO, DSD, du=1.0, dv=1.0,
+               su=0.0, sv=0.0, d_pix=1.0, joseph=False):
     """
-    Return the ray-driven projection of a volume in the square geometry.
+    Return the ray-driven projection of a volume in the line geometry.
 
     Parameters
     ----------
     img : (nx, ny, nz) array_like
         Volume, centred on the origin.
     nu, nv : int
-        Detector bins along the side (u) and in z (v).
-    nsrc_p, nsrc_z : int
-        Source positions along each side and in z.
+        Detector bins along y (u) and z (v).
+    src_p_arr, src_z_arr : (nsrc_p,), (nsrc_z,) array_like
+        Source positions along y and z [length].
     DSO : float
-        Distance from the centre to each source plane [length].
+        Distance from the centre to the source plane x = DSO [length].
     DSD : float
         Distance from each source to its detector plane [length].
     du, dv : float, optional
         Bin sizes [length]. Default is 1.
-    dsrc_p, dsrc_z : float, optional
-        Source spacing [length]. Default is 1.
     su, sv : float, optional
         Detector shifts relative to the source [bins]. Default is 0.
-    ssrc_p, ssrc_z : float, optional
-        Shift of the source grid [length]. Default is 0.
     d_pix : float, optional
         Voxel size [length]. Default is 1.
     joseph : bool, optional
@@ -648,36 +619,41 @@ def rd_fp_square(img, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0,
 
     Returns
     -------
-    sino : (4, nsrc_p, nsrc_z, nv, nu) ndarray
+    sino : (nsrc_p, nsrc_z, nv, nu) ndarray
         Line integrals at the bin centres (float32).
+
+    Notes
+    -----
+    Sources sit at (DSO, p, z), the gantry source at angle 0, with the
+    detector point (u, v) at (DSO - DSD, p + u, z + v), as in
+    vir.proj.dd.dd_fp_line.
     """
-    img, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix = \
-        pf.as_float32(img, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z,
-                      d_pix)
+    img, du, dv, su, sv, d_pix = pf.as_float32(img, du, dv, su, sv, d_pix)
+    src_p_arr = np.atleast_1d(np.asarray(src_p_arr, dtype=np.float32))
+    src_z_arr = np.atleast_1d(np.asarray(src_z_arr, dtype=np.float32))
     DSO, DSD = np.float64(DSO), np.float64(DSD)
-    sino = np.zeros((4, nsrc_p, nsrc_z, nv, nu), dtype=np.float32)
-    _rd_p_square(img, sino, DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv,
-                 ssrc_p, ssrc_z, d_pix, joseph, False)
+    sino = np.zeros((src_p_arr.size, src_z_arr.size, nv, nu),
+                    dtype=np.float32)
+    _rd_p_line(img, sino, src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv,
+               d_pix, joseph, False)
     return sino
 
 
-def rd_bp_square(sino, img_shape, DSO, DSD, du=1.0, dv=1.0, dsrc_p=1.0,
-                 dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0, ssrc_z=0.0,
-                 d_pix=1.0, joseph=False, norm=True):
+def rd_bp_line(sino, img_shape, src_p_arr, src_z_arr, DSO, DSD, du=1.0,
+               dv=1.0, su=0.0, sv=0.0, d_pix=1.0, joseph=False, norm=True):
     """
-    Return the ray-driven back projection in the square geometry.
+    Return the ray-driven back projection in the line geometry.
 
     Parameters
     ----------
-    sino : (4, nsrc_p, nsrc_z, nv, nu) array_like
+    sino : (nsrc_p, nsrc_z, nv, nu) array_like
         Sinogram.
     img_shape : (nx, ny, nz) tuple of int
         Volume shape.
-    DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix, \
-joseph : optional
-        As in rd_fp_square.
+    src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv, d_pix, joseph :
+        As in rd_fp_line.
     norm : bool, optional
-        Scale by pf.bp_norm with 4*nsrc_p*nsrc_z views (True, default) or
+        Scale by pf.bp_norm with nsrc_p*nsrc_z views (True, default) or
         return the bare adjoint.
 
     Returns
@@ -685,14 +661,16 @@ joseph : optional
     img : (nx, ny, nz) ndarray
         Back projection (float32).
     """
-    sino, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix = \
-        pf.as_float32(sino, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z,
-                      d_pix)
+    sino, du, dv, su, sv, d_pix = pf.as_float32(sino, du, dv, su, sv, d_pix)
+    src_p_arr = np.atleast_1d(np.asarray(src_p_arr, dtype=np.float32))
+    src_z_arr = np.atleast_1d(np.asarray(src_z_arr, dtype=np.float32))
+    if sino.ndim != 4 or sino.shape[:2] != (src_p_arr.size, src_z_arr.size):
+        raise ValueError(f"sino shape {sino.shape}: expected (nsrc_p, "
+                         "nsrc_z, nv, nu)")
     DSO, DSD = np.float64(DSO), np.float64(DSD)
     img = np.zeros(img_shape, dtype=np.float32)
-    _rd_p_square(img, sino, DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv,
-                 ssrc_p, ssrc_z, d_pix, joseph, True)
+    _rd_p_line(img, sino, src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv,
+               d_pix, joseph, True)
     if norm:
-        n_view = 4*sino.shape[1]*sino.shape[2]
-        img *= pf.bp_norm(n_view, d_pix, du, dv, 3)
+        img *= pf.bp_norm(sino.shape[0]*sino.shape[1], d_pix, du, dv, 3)
     return img

@@ -9,7 +9,9 @@ bin boundaries, O(n_drv + nu) per row. The path-length weight
 applied outside the sweep, so the sweep itself is pure geometry.
 
 Geometries: 2-D parallel and fan beam, 3-D circular cone beam, and the
-translational square geometry of vir.proj.rd.
+translational line geometry (sources moved along a line and in z, each
+detector fixed to its source; wide sources and invalid source parts are
+allowed).
 
 Variables
 ---------
@@ -27,25 +29,29 @@ Symbols used only here:
     mag_row           (n_drv,)  magnification of each voxel of a row
     upsample          int       voxels per voxel edge for the cone-beam
                                 projection (1 = none)
-    nsrc_p, nsrc_z, dsrc_p, dsrc_z, ssrc_p, ssrc_z
-                                source grid of the square geometry, as in
-                                vir.proj.rd
+    src_p_arr         (nsrc_p,)  source centres along the line [length]
+    src_z_arr         (nsrc_z,)  source centres in z [length]
+    wsrc_p, wsrc_z    float     source widths [length] (0: points)
+    nsrc_lets         int       sourcelets across a source
+    src_lets_mask_p   (nsrc_p, nu, nsrc_lets) bool  valid sourcelet/bin
+                                pairs along the line
+    src_lets_mask_z   (nsrc_z, nv, nsrc_lets) bool  the same in z
+    runs, nrun        valid parts of each source as runs [t0, t1] and
+                      their number (src_lets_runs)
+    inv_len           1/(total valid source length) per source/bin
 
 Conventions
 -----------
 As in vir.proj.pf. dd returns bin-averaged line integrals; its back
 projection is the exact adjoint of its forward projection.
 
-Square geometry: as in vir.proj.rd, sinograms (4, nsrc_p, nsrc_z, nv,
-nu). Internally the kernels use (nsrc_p, nsrc_z, nv, nu, 4), which lets
-one sweep fill all four sides; the public functions move the side axis
-to the front. In each
-side's frame the orthogonal slabs are parallel to the detector, so one
-magnification per slab is exact. Side k reads (n_o = n_orth,
-n_d = n_drv, with nx = ny):
-
-    0: img_yrow[io, iz, ip]               1: img_xrow[io, iz, n_d-1-ip]
-    2: img_yrow[n_o-1-io, iz, n_d-1-ip]   3: img_xrow[n_o-1-io, iz, ip]
+Line geometry: sources at (DSO, p, z), the gantry source at angle 0;
+the detector point (u, v) of a source at (DSO - DSD, p + u, z + v).
+Sinograms (nsrc_p, nsrc_z, nv, nu). Slabs of constant x are parallel to
+the detector, so one magnification per slab is exact, and the image is
+read as img_row = img.transpose(0, 2, 1), rows along y. A wide source is
+averaged exactly over its valid part: the shadow of a voxel averaged over
+a run of source offsets is a trapezoid (pf.sort4, pf.trap_overlap).
 """
 
 import numpy as np
@@ -524,289 +530,373 @@ def dd_bp_cone_3d(sino, ang_arr, img_shape, DSO, DSD, du=1.0, dv=1.0,
 
 
 # ----------------------------------------------------------------------------
-# Translational square geometry. Kernels use (nsrc_p, nsrc_z, nv, nu, 4).
+# Translational line geometry, sinogram (nsrc_p, nsrc_z, nv, nu).
 # ----------------------------------------------------------------------------
+@njit(fastmath=True, inline='always', cache=True)
+def _src_overlap(a_l, a_r, b_l, b_r, mag, runs, nrun, inv_len, point):
+    """
+    Return the overlap of bin [b_l, b_r] with the shadow [a_l - mag*t,
+    a_r - mag*t] of one voxel, averaged over the valid source offsets t.
+
+    The shadow averaged over a run [t0, t1] is a trapezoid of height
+    min(W, S)/S (W = a_r - a_l, S = mag*(t1 - t0)) with corners
+    sort4(a_l - mag*t1, a_l - mag*t0, a_r - mag*t1, a_r - mag*t0).
+    """
+    if point:
+        return pf.overlap(a_l, a_r, b_l, b_r)
+    width = a_r - a_l
+    acc = 0.0
+    for k in range(nrun):
+        s0 = mag*runs[k, 0]
+        s1 = mag*runs[k, 1]
+        t0, t1, t2, t3 = pf.sort4(a_l - s1, a_l - s0, a_r - s1, a_r - s0)
+        acc += min(width, s1 - s0)/mag*pf.trap_overlap(b_l, b_r, t0, t1, t2,
+                                                       t3)
+    return acc*inv_len
+
+
 @njit(fastmath=True, parallel=True, cache=True)
-def _dd_fp_square(sino, img_yrow, img_xrow, p_bnd_arr, o_arr, z_bnd_arr,
-                  u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr, du, dv, DSO,
-                  DSD):
-    """sino += A img for all four sides (unweighted, kernel layout)."""
-    n_orth, nz, n_drv = img_yrow.shape
-    nsrc_p, nsrc_z, nv, nu, _ = sino.shape
-    inv_du = np.float32(1.0)/du
-    inv_dv = np.float32(1.0)/dv
+def _dd_fp_line(sino, img_row, p_bnd_arr, o_arr, z_bnd_arr, u_bnd_arr,
+                v_bnd_arr, src_p_arr, src_z_arr, runs_p, nrun_p, inv_len_p,
+                runs_z, nrun_z, inv_len_z, hw_p, hw_z, point_p, point_z,
+                du, dv, DSO, DSD):
+    """sino += A img (unweighted, see dd_fp_line)."""
+    n_orth, nz, n_drv = img_row.shape
+    nsrc_p, nsrc_z, nv, nu = sino.shape
+    inv_du = 1.0/du
+    inv_dv = 1.0/dv
     u0 = u_bnd_arr[0]
     v0 = v_bnd_arr[0]
-    mag_arr = DSD/(DSO - o_arr)
 
     for i_sp in prange(nsrc_p):            # each thread owns sino[i_sp]
-        tmp_u = np.zeros((nu, 4), dtype=np.float32)
+        tmp_u = np.zeros(nu, dtype=np.float64)
         iu_lo = nu
         iu_hi = 0
-
+        src_p = np.float64(src_p_arr[i_sp])
         for io in range(n_orth):
-            mag = mag_arr[io]
-            if mag <= 0.0:
-                continue
-            prj_p_bnd_arr = mag*p_bnd_arr
-            prj_z_bnd_arr = mag*z_bnd_arr
-            prj_src_p = mag*src_p_arr[i_sp]
-            prj_src_z_arr = mag*src_z_arr
-            io_f = n_orth - 1 - io
-
+            mag = DSD/(DSO - o_arr[io])
             for iz in range(nz):
-                vz_l_arr = prj_z_bnd_arr[iz] - prj_src_z_arr
-                vz_r_arr = prj_z_bnd_arr[iz + 1] - prj_src_z_arr
-
                 for iu in range(iu_lo, iu_hi):
-                    for k in range(4):
-                        tmp_u[iu, k] = np.float32(0.0)
+                    tmp_u[iu] = 0.0
                 iu_lo = nu
                 iu_hi = 0
-
+                # Shadow of each voxel of the row on the u bins
                 for ip in range(n_drv):
-                    p_l = prj_p_bnd_arr[ip] - prj_src_p
-                    p_r = prj_p_bnd_arr[ip + 1] - prj_src_p
-                    iu_min = max(0, int(np.floor((p_l - u0)*inv_du)))
-                    iu_max = min(nu, int(np.floor((p_r - u0)*inv_du)) + 1)
-                    if iu_min >= iu_max:
+                    val = img_row[io, iz, ip]
+                    if val == 0.0:
                         continue
-                    val0 = img_yrow[io, iz, ip]
-                    val1 = img_xrow[io, iz, n_drv - 1 - ip]
-                    val2 = img_yrow[io_f, iz, n_drv - 1 - ip]
-                    val3 = img_xrow[io_f, iz, ip]
-                    iu_lo = min(iu_lo, iu_min)
-                    iu_hi = max(iu_hi, iu_max)
+                    a_l = mag*(p_bnd_arr[ip] - src_p)
+                    a_r = mag*(p_bnd_arr[ip + 1] - src_p)
+                    lo = (a_l - mag*hw_p - u0)*inv_du
+                    hi = (a_r + mag*hw_p - u0)*inv_du
+                    iu_min = max(0, int(np.floor(lo)))
+                    iu_max = min(nu, int(np.floor(hi)) + 1)
                     for iu in range(iu_min, iu_max):
-                        ov_u = pf.overlap(p_l, p_r, u_bnd_arr[iu],
-                                          u_bnd_arr[iu + 1])
-                        tmp_u[iu, 0] += val0*ov_u
-                        tmp_u[iu, 1] += val1*ov_u
-                        tmp_u[iu, 2] += val2*ov_u
-                        tmp_u[iu, 3] += val3*ov_u
-
-                for i_sz in range(nsrc_z):
-                    vz_l = vz_l_arr[i_sz]
-                    vz_r = vz_r_arr[i_sz]
-                    iv_min = max(0, int(np.floor((vz_l - v0)*inv_dv)))
-                    iv_max = min(nv, int(np.floor((vz_r - v0)*inv_dv)) + 1)
-                    if iv_min >= iv_max:
-                        continue
-                    sino_blk = sino[i_sp, i_sz]
-                    for iv in range(iv_min, iv_max):
-                        ov_v = pf.overlap(vz_l, vz_r, v_bnd_arr[iv],
-                                          v_bnd_arr[iv + 1])
-                        if ov_v <= 0.0:
+                        nr = nrun_p[i_sp, iu]
+                        if nr == 0:
                             continue
+                        w = _src_overlap(a_l, a_r, u_bnd_arr[iu],
+                                         u_bnd_arr[iu + 1], mag,
+                                         runs_p[i_sp, iu], nr,
+                                         inv_len_p[i_sp, iu], point_p)
+                        if w <= 0.0:
+                            continue
+                        tmp_u[iu] += val*w
+                        iu_lo = min(iu_lo, iu)
+                        iu_hi = max(iu_hi, iu + 1)
+                if iu_lo >= iu_hi:
+                    continue
+                # Spread over the source heights and the v bins
+                for i_sz in range(nsrc_z):
+                    c_l = mag*(z_bnd_arr[iz] - src_z_arr[i_sz])
+                    c_r = mag*(z_bnd_arr[iz + 1] - src_z_arr[i_sz])
+                    lo = (c_l - mag*hw_z - v0)*inv_dv
+                    hi = (c_r + mag*hw_z - v0)*inv_dv
+                    iv_min = max(0, int(np.floor(lo)))
+                    iv_max = min(nv, int(np.floor(hi)) + 1)
+                    for iv in range(iv_min, iv_max):
+                        nr = nrun_z[i_sz, iv]
+                        if nr == 0:
+                            continue
+                        wv = _src_overlap(c_l, c_r, v_bnd_arr[iv],
+                                          v_bnd_arr[iv + 1], mag,
+                                          runs_z[i_sz, iv], nr,
+                                          inv_len_z[i_sz, iv], point_z)
+                        if wv <= 0.0:
+                            continue
+                        row = sino[i_sp, i_sz, iv]
                         for iu in range(iu_lo, iu_hi):
-                            for k in range(4):
-                                sino_blk[iv, iu, k] += tmp_u[iu, k]*ov_v
+                            row[iu] += tmp_u[iu]*wv
 
 
 @njit(fastmath=True, parallel=True, cache=True)
-def _dd_bp_square(img_yrow, img_xrow, sino, p_bnd_arr, o_arr, z_bnd_arr,
-                  u_bnd_arr, v_bnd_arr, src_p_arr, src_z_arr, du, dv, DSO,
-                  DSD):
-    """img += A^T sino for all four sides (exact adjoint of _dd_fp_square)."""
-    n_orth, nz, n_drv = img_yrow.shape
-    nsrc_p, nsrc_z, nv, nu, _ = sino.shape
-    inv_du = np.float32(1.0)/du
-    inv_dv = np.float32(1.0)/dv
+def _dd_bp_line(img_row, sino, p_bnd_arr, o_arr, z_bnd_arr, u_bnd_arr,
+                v_bnd_arr, src_p_arr, src_z_arr, runs_p, nrun_p, inv_len_p,
+                runs_z, nrun_z, inv_len_z, hw_p, hw_z, point_p, point_z,
+                du, dv, DSO, DSD):
+    """img += A^T sino (unweighted; exact adjoint of _dd_fp_line)."""
+    n_orth, nz, n_drv = img_row.shape
+    nsrc_p, nsrc_z, nv, nu = sino.shape
+    inv_du = 1.0/du
+    inv_dv = 1.0/dv
     u0 = u_bnd_arr[0]
     v0 = v_bnd_arr[0]
-    mag_arr = DSD/(DSO - o_arr)
 
-    # Slab io writes rows io and n_orth-1-io. Give each thread a mirrored
-    # pair of slabs so no two threads write the same row.
-    for i_pair in prange((n_orth + 1)//2):
-        tmp_v = np.zeros((nu, 4), dtype=np.float32)
-        for k_pair in range(2):
-            i_lo = np.int64(i_pair)
-            io = i_lo if k_pair == 0 else n_orth - 1 - i_lo
-            if k_pair == 1 and io == i_lo:
-                break
-            mag = mag_arr[io]
-            if mag <= 0.0:
-                continue
-            io_f = n_orth - 1 - io
-            prj_p_bnd_arr = mag*p_bnd_arr
-            prj_z_bnd_arr = mag*z_bnd_arr
-            prj_src_p_arr = mag*src_p_arr
-            prj_src_z_arr = mag*src_z_arr
-
-            for i_sp in range(nsrc_p):
-                prj_src_p = prj_src_p_arr[i_sp]
-                for iz in range(nz):
-                    vz_l_arr = prj_z_bnd_arr[iz] - prj_src_z_arr
-                    vz_r_arr = prj_z_bnd_arr[iz + 1] - prj_src_z_arr
-                    tmp_v[:, :] = 0.0
-                    for i_sz in range(nsrc_z):
-                        vz_l = vz_l_arr[i_sz]
-                        vz_r = vz_r_arr[i_sz]
-                        iv_min = max(0, int(np.floor((vz_l - v0)*inv_dv)))
-                        iv_max = min(nv,
-                                     int(np.floor((vz_r - v0)*inv_dv)) + 1)
-                        for iv in range(iv_min, iv_max):
-                            ov_v = pf.overlap(vz_l, vz_r, v_bnd_arr[iv],
-                                              v_bnd_arr[iv + 1])
-                            if ov_v <= 0.0:
-                                continue
-                            sino_blk = sino[i_sp, i_sz, iv]
-                            for iu in range(nu):
-                                for k in range(4):
-                                    tmp_v[iu, k] += sino_blk[iu, k]*ov_v
-
-                    for ip in range(n_drv):
-                        p_l = prj_p_bnd_arr[ip] - prj_src_p
-                        p_r = prj_p_bnd_arr[ip + 1] - prj_src_p
-                        iu_min = max(0, int(np.floor((p_l - u0)*inv_du)))
-                        iu_max = min(nu,
-                                     int(np.floor((p_r - u0)*inv_du)) + 1)
-                        if iu_min >= iu_max:
+    for io in prange(n_orth):              # each thread owns img_row[io]
+        mag = DSD/(DSO - o_arr[io])
+        tmp_u = np.zeros(nu, dtype=np.float64)
+        for i_sp in range(nsrc_p):
+            src_p = np.float64(src_p_arr[i_sp])
+            for iz in range(nz):
+                tmp_u[:] = 0.0
+                any_v = False
+                for i_sz in range(nsrc_z):
+                    c_l = mag*(z_bnd_arr[iz] - src_z_arr[i_sz])
+                    c_r = mag*(z_bnd_arr[iz + 1] - src_z_arr[i_sz])
+                    lo = (c_l - mag*hw_z - v0)*inv_dv
+                    hi = (c_r + mag*hw_z - v0)*inv_dv
+                    iv_min = max(0, int(np.floor(lo)))
+                    iv_max = min(nv, int(np.floor(hi)) + 1)
+                    for iv in range(iv_min, iv_max):
+                        nr = nrun_z[i_sz, iv]
+                        if nr == 0:
                             continue
-                        acc0 = np.float32(0.0)
-                        acc1 = np.float32(0.0)
-                        acc2 = np.float32(0.0)
-                        acc3 = np.float32(0.0)
-                        for iu in range(iu_min, iu_max):
-                            ov_u = pf.overlap(p_l, p_r, u_bnd_arr[iu],
-                                              u_bnd_arr[iu + 1])
-                            acc0 += tmp_v[iu, 0]*ov_u
-                            acc1 += tmp_v[iu, 1]*ov_u
-                            acc2 += tmp_v[iu, 2]*ov_u
-                            acc3 += tmp_v[iu, 3]*ov_u
-                        img_yrow[io, iz, ip] += acc0
-                        img_xrow[io, iz, n_drv - 1 - ip] += acc1
-                        img_yrow[io_f, iz, n_drv - 1 - ip] += acc2
-                        img_xrow[io_f, iz, ip] += acc3
+                        wv = _src_overlap(c_l, c_r, v_bnd_arr[iv],
+                                          v_bnd_arr[iv + 1], mag,
+                                          runs_z[i_sz, iv], nr,
+                                          inv_len_z[i_sz, iv], point_z)
+                        if wv <= 0.0:
+                            continue
+                        any_v = True
+                        row = sino[i_sp, i_sz, iv]
+                        for iu in range(nu):
+                            tmp_u[iu] += row[iu]*wv
+                if not any_v:
+                    continue
+                for ip in range(n_drv):
+                    a_l = mag*(p_bnd_arr[ip] - src_p)
+                    a_r = mag*(p_bnd_arr[ip + 1] - src_p)
+                    lo = (a_l - mag*hw_p - u0)*inv_du
+                    hi = (a_r + mag*hw_p - u0)*inv_du
+                    iu_min = max(0, int(np.floor(lo)))
+                    iu_max = min(nu, int(np.floor(hi)) + 1)
+                    acc = 0.0
+                    for iu in range(iu_min, iu_max):
+                        nr = nrun_p[i_sp, iu]
+                        if nr == 0:
+                            continue
+                        w = _src_overlap(a_l, a_r, u_bnd_arr[iu],
+                                         u_bnd_arr[iu + 1], mag,
+                                         runs_p[i_sp, iu], nr,
+                                         inv_len_p[i_sp, iu], point_p)
+                        acc += tmp_u[iu]*w
+                    img_row[io, iz, ip] += acc
 
 
-def _square_grids(n, nz, nu, nv, nsrc_p, nsrc_z, du, dv, dsrc_p, dsrc_z,
-                  su, sv, ssrc_p, ssrc_z, DSD, d_pix):
-    """Return the kernel grids and the per-bin weight, (nv, nu, 1)."""
-    p_bnd_arr = pf.boundspace(n, d_pix)
-    o_arr = pf.censpace(n, d_pix)               # slab centres
-    z_bnd_arr = pf.boundspace(nz, d_pix)
-    u_bnd_arr = pf.det_boundspace(nu, du, su)   # relative to the source
-    v_bnd_arr = pf.det_boundspace(nv, dv, sv)
-    src_p_arr = pf.censpace(nsrc_p, dsrc_p, ssrc_p)
-    src_z_arr = pf.censpace(nsrc_z, dsrc_z, ssrc_z)
-    # Path length per slab is d_pix/cos(psi); 1/(du*dv) averages over a bin
-    u_arr = pf.det_censpace(nu, du, su)
-    v_arr = pf.det_censpace(nv, dv, sv)
-    w_vu = np.sqrt(DSD**2 + u_arr[None, :]**2 + v_arr[:, None]**2)/DSD
-    w_vu = (w_vu*d_pix/(du*dv)).astype(np.float32)[:, :, None]
-    grids = (p_bnd_arr, o_arr, z_bnd_arr, u_bnd_arr, v_bnd_arr, src_p_arr,
-             src_z_arr)
-    return grids, w_vu
-
-
-def _check_square_img(img_shape):
-    """Raise ValueError unless the volume is square in x and y."""
-    if img_shape[0] != img_shape[1]:
-        raise ValueError(f"img_shape {tuple(img_shape)}: the square "
-                         "geometry needs nx == ny")
-
-
-def dd_fp_square(img, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0,
-                 dsrc_p=1.0, dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0,
-                 ssrc_z=0.0, d_pix=1.0):
+def src_lets_runs(n_det, wsrc, nsrc_lets=1, src_lets_mask=None, n_src=1,
+                  kmax=None):
     """
-    Return the distance-driven projection in the square geometry.
+    Return the valid parts of each source as runs, for dd_fp_line.
 
     Parameters
     ----------
-    img : (n, n, nz) array_like
-        Volume, centred on the origin; nx must equal ny.
+    n_det : int
+        Detector bins along this axis (nu or nv).
+    wsrc : float
+        Source width [length]; 0 means point sources.
+    nsrc_lets : int, optional
+        Sourcelets across each source. Default is 1.
+    src_lets_mask : (n_src, n_det, nsrc_lets) array_like of bool, optional
+        True where the ray from a sourcelet to a detector bin counts.
+        Default is every sourcelet.
+    n_src : int, optional
+        Number of sources when src_lets_mask is not given. Default is 1.
+    kmax : int, optional
+        Maximum runs per (source, bin). Default is the most needed.
+
+    Returns
+    -------
+    runs : (n_src, n_det, kmax, 2) ndarray
+        Run limits [t0, t1] relative to the source centre [length].
+    nrun : (n_src, n_det) ndarray of int
+        Runs per (source, bin).
+    inv_len : (n_src, n_det) ndarray
+        1/(total valid length), 0 where nothing is valid (1 for point
+        sources).
+    """
+    if src_lets_mask is None:
+        mask = np.ones((n_src, n_det, nsrc_lets), dtype=bool)
+    else:
+        mask = np.asarray(src_lets_mask, dtype=bool)
+        if mask.ndim != 3 or mask.shape[1:] != (n_det, nsrc_lets):
+            raise ValueError(f"src_lets_mask shape {mask.shape}: expected "
+                             f"(n_src, {n_det}, {nsrc_lets})")
+    n_src = mask.shape[0]
+    if wsrc <= 0.0:
+        nrun = mask.any(axis=-1).astype(np.int64)
+        runs = np.zeros((n_src, n_det, 1, 2))
+        return runs, nrun, nrun.astype(np.float64)
+    d_let = wsrc/nsrc_lets
+    lets = (np.arange(nsrc_lets) - (nsrc_lets - 1)/2.0)*d_let
+    pad = np.zeros((n_src, n_det, 1), dtype=np.int8)
+    step = np.diff(np.concatenate([pad, mask.astype(np.int8), pad], axis=-1),
+                   axis=-1)
+    sb, sd, se = np.nonzero(step == 1)          # run starts
+    _, _, ee = np.nonzero(step == -1)           # run ends (exclusive)
+    key = sb*n_det + sd
+    _, first, inv = np.unique(key, return_index=True, return_inverse=True)
+    rank = np.arange(key.size) - first[inv]
+    need = int(rank.max()) + 1 if rank.size else 1
+    kmax = need if kmax is None else kmax
+    if need > kmax:
+        raise ValueError(f"{need} runs per bin needed, kmax = {kmax}")
+    runs = np.zeros((n_src, n_det, kmax, 2))
+    runs[sb, sd, rank, 0] = lets[se] - 0.5*d_let
+    runs[sb, sd, rank, 1] = lets[ee - 1] + 0.5*d_let
+    nrun = np.zeros((n_src, n_det), dtype=np.int64)
+    np.add.at(nrun, (sb, sd), 1)
+    n_valid = mask.sum(axis=-1)
+    inv_len = np.where(n_valid > 0, 1.0/(np.maximum(n_valid, 1)*d_let), 0.0)
+    return runs, nrun, inv_len
+
+
+def _line_grids(img_shape, nu, nv, src_p_arr, src_z_arr, DSO, DSD, du, dv,
+                su, sv, d_pix, wsrc_p, wsrc_z, nsrc_lets, src_lets_mask_p,
+                src_lets_mask_z):
+    """Return the kernel arguments and the per-bin weight, (nv, nu)."""
+    nx, ny, nz = img_shape
+    if 0.5*nx*d_pix >= DSO:
+        raise ValueError(f"volume reaches x = {0.5*nx*d_pix}: it must lie "
+                         f"in front of the sources (x < DSO = {DSO})")
+    src_p_arr = np.atleast_1d(np.asarray(src_p_arr, dtype=np.float64))
+    src_z_arr = np.atleast_1d(np.asarray(src_z_arr, dtype=np.float64))
+    runs_p = src_lets_runs(nu, wsrc_p, nsrc_lets, src_lets_mask_p,
+                           src_p_arr.size)
+    runs_z = src_lets_runs(nv, wsrc_z, nsrc_lets, src_lets_mask_z,
+                           src_z_arr.size)
+    if runs_p[0].shape[0] != src_p_arr.size or \
+            runs_z[0].shape[0] != src_z_arr.size:
+        raise ValueError("src_lets_mask_p/z must have one row per source")
+    u_arr = pf.det_censpace(nu, du, su).astype(np.float64)
+    v_arr = pf.det_censpace(nv, dv, sv).astype(np.float64)
+    # Path length per slab d_pix/cos(psi); 1/(du*dv) averages over a bin
+    w_vu = np.sqrt(DSD**2 + u_arr[None, :]**2 + v_arr[:, None]**2)/DSD
+    w_vu = (w_vu*d_pix/(du*dv)).astype(np.float32)
+    grids = (pf.boundspace(ny, d_pix).astype(np.float64),
+             pf.censpace(nx, d_pix).astype(np.float64),
+             pf.boundspace(nz, d_pix).astype(np.float64),
+             pf.det_boundspace(nu, du, su).astype(np.float64),
+             pf.det_boundspace(nv, dv, sv).astype(np.float64),
+             src_p_arr, src_z_arr, *runs_p, *runs_z,
+             np.float64(0.5*wsrc_p), np.float64(0.5*wsrc_z),
+             wsrc_p <= 0.0, wsrc_z <= 0.0, np.float64(du), np.float64(dv),
+             np.float64(DSO), np.float64(DSD))
+    return grids, w_vu
+
+
+def dd_fp_line(img, nu, nv, src_p_arr, src_z_arr, DSO, DSD, du=1.0, dv=1.0,
+               su=0.0, sv=0.0, d_pix=1.0, wsrc_p=0.0, wsrc_z=0.0,
+               nsrc_lets=1, src_lets_mask_p=None, src_lets_mask_z=None):
+    """
+    Return the distance-driven projection in the line geometry.
+
+    Parameters
+    ----------
+    img : (nx, ny, nz) array_like
+        Volume, centred on the origin.
     nu, nv : int
-        Detector bins along the side (u) and in z (v).
-    nsrc_p, nsrc_z : int
-        Source positions along each side and in z.
+        Detector bins along y (u) and z (v).
+    src_p_arr, src_z_arr : (nsrc_p,), (nsrc_z,) array_like
+        Source centres along y and z [length].
     DSO : float
-        Distance from the centre to each source plane [length].
+        Distance from the centre to the source plane x = DSO [length].
     DSD : float
         Distance from each source to its detector plane [length].
     du, dv : float, optional
         Bin sizes [length]. Default is 1.
-    dsrc_p, dsrc_z : float, optional
-        Source spacing [length]. Default is 1.
     su, sv : float, optional
         Detector shifts relative to the source [bins]. Default is 0.
-    ssrc_p, ssrc_z : float, optional
-        Shift of the source grid [length]. Default is 0.
     d_pix : float, optional
         Voxel size [length]. Default is 1.
+    wsrc_p, wsrc_z : float, optional
+        Source widths along y and z [length]. Default 0: point sources.
+    nsrc_lets : int, optional
+        Sourcelets across each source, the resolution of the masks.
+        Default is 1.
+    src_lets_mask_p : (nsrc_p, nu, nsrc_lets) array_like of bool, optional
+        Sourcelets whose ray to each u bin counts (gaps, dead elements).
+        Default is all.
+    src_lets_mask_z : (nsrc_z, nv, nsrc_lets) array_like of bool, optional
+        The same in z.
 
     Returns
     -------
-    sino : (4, nsrc_p, nsrc_z, nv, nu) ndarray
-        Bin-averaged line integrals (float32).
+    sino : (nsrc_p, nsrc_z, nv, nu) ndarray
+        Line integrals averaged over each bin and over the valid part of
+        its source (float32); 0 where a bin has no valid sourcelet.
 
     Raises
     ------
     ValueError
-        If nx != ny or the volume does not fit inside DSO.
+        If the volume reaches the source plane or a mask has the wrong
+        shape.
+
+    Notes
+    -----
+    Sources sit at (DSO, p, z), the gantry source at angle 0; detector
+    point (u, v) at (DSO - DSD, p + u, z + v). The valid part of a wide
+    source is exact: the shadow of a voxel averaged over it is a
+    trapezoid (pf.trap_overlap). Other directions of view follow by
+    rotating the volume, e.g. np.rot90(img, -k, axes=(0, 1)) for the
+    source at angle k*pi/2.
     """
-    _check_square_img(np.shape(img))
-    img, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix = \
-        pf.as_float32(img, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z,
-                      d_pix)
-    DSO, DSD = np.float64(DSO), np.float64(DSD)
-    pf.check_fov(img.shape, d_pix, DSO)
-    nx, _, nz = img.shape
-    img_xrow, img_yrow = _rows_3d(img)
-    grids, w_vu = _square_grids(nx, nz, nu, nv, nsrc_p, nsrc_z, du, dv,
-                                dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, DSD,
-                                d_pix)
-    sino = np.zeros((nsrc_p, nsrc_z, nv, nu, 4), dtype=np.float32)
-    _dd_fp_square(sino, img_yrow, img_xrow, *grids, du, dv, DSO, DSD)
+    img, d_pix = pf.as_float32(img, d_pix)
+    grids, w_vu = _line_grids(img.shape, nu, nv, src_p_arr, src_z_arr, DSO,
+                              DSD, du, dv, su, sv, d_pix, wsrc_p, wsrc_z,
+                              nsrc_lets, src_lets_mask_p, src_lets_mask_z)
+    sino = np.zeros((grids[5].size, grids[6].size, nv, nu), dtype=np.float32)
+    _dd_fp_line(sino, np.ascontiguousarray(img.transpose(0, 2, 1)), *grids)
     sino *= w_vu
-    return np.ascontiguousarray(np.moveaxis(sino, 4, 0))
+    return sino
 
 
-def dd_bp_square(sino, img_shape, DSO, DSD, du=1.0, dv=1.0, dsrc_p=1.0,
-                 dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0, ssrc_z=0.0,
-                 d_pix=1.0, norm=True):
+def dd_bp_line(sino, img_shape, src_p_arr, src_z_arr, DSO, DSD, du=1.0,
+               dv=1.0, su=0.0, sv=0.0, d_pix=1.0, wsrc_p=0.0, wsrc_z=0.0,
+               nsrc_lets=1, src_lets_mask_p=None, src_lets_mask_z=None,
+               norm=True):
     """
-    Return the distance-driven back projection in the square geometry.
+    Return the distance-driven back projection in the line geometry.
 
     Parameters
     ----------
-    sino : (4, nsrc_p, nsrc_z, nv, nu) array_like
+    sino : (nsrc_p, nsrc_z, nv, nu) array_like
         Sinogram.
-    img_shape : (n, n, nz) tuple of int
-        Volume shape; nx must equal ny.
-    DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix : \
-optional
-        As in dd_fp_square.
+    img_shape : (nx, ny, nz) tuple of int
+        Volume shape.
+    src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv, d_pix, wsrc_p, \
+wsrc_z, nsrc_lets, src_lets_mask_p, src_lets_mask_z :
+        As in dd_fp_line.
     norm : bool, optional
-        Scale by pf.bp_norm with 4*nsrc_p*nsrc_z views (True, default) or
+        Scale by pf.bp_norm with nsrc_p*nsrc_z views (True, default) or
         return the bare adjoint.
 
     Returns
     -------
-    img : (n, n, nz) ndarray
+    img : (nx, ny, nz) ndarray
         Back projection (float32).
     """
-    _check_square_img(img_shape)
-    sino, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, d_pix = \
-        pf.as_float32(sino, du, dv, dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z,
-                      d_pix)
-    if sino.ndim != 5 or sino.shape[0] != 4:
-        raise ValueError(f"sino shape {sino.shape}: expected "
-                         "(4, nsrc_p, nsrc_z, nv, nu)")
-    DSO, DSD = np.float64(DSO), np.float64(DSD)
-    pf.check_fov(img_shape, d_pix, DSO)
+    sino, d_pix = pf.as_float32(sino, d_pix)
     nx, ny, nz = img_shape
-    _, nsrc_p, nsrc_z, nv, nu = sino.shape
-    grids, w_vu = _square_grids(nx, nz, nu, nv, nsrc_p, nsrc_z, du, dv,
-                                dsrc_p, dsrc_z, su, sv, ssrc_p, ssrc_z, DSD,
-                                d_pix)
-    sino_w = np.ascontiguousarray(np.moveaxis(sino, 0, 4)*w_vu)
-    img_xrow = np.zeros((ny, nz, nx), dtype=np.float32)
-    img_yrow = np.zeros((nx, nz, ny), dtype=np.float32)
-    _dd_bp_square(img_yrow, img_xrow, sino_w, *grids, du, dv, DSO, DSD)
-    img = img_xrow.transpose(2, 0, 1) + img_yrow.transpose(0, 2, 1)
+    grids, w_vu = _line_grids(img_shape, sino.shape[-1], sino.shape[-2],
+                              src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv,
+                              d_pix, wsrc_p, wsrc_z, nsrc_lets,
+                              src_lets_mask_p, src_lets_mask_z)
+    if sino.shape[:2] != (grids[5].size, grids[6].size):
+        raise ValueError(f"sino shape {sino.shape}: expected (nsrc_p, "
+                         "nsrc_z, nv, nu) with one row per source")
+    img_row = np.zeros((nx, nz, ny), dtype=np.float32)
+    _dd_bp_line(img_row, np.ascontiguousarray(sino*w_vu), *grids)
+    img = img_row.transpose(0, 2, 1)
     if norm:
-        img *= pf.bp_norm(4*nsrc_p*nsrc_z, d_pix, du, dv, 3)
+        img = img*pf.bp_norm(sino.shape[0]*sino.shape[1], d_pix, du, dv, 3)
     return np.ascontiguousarray(img)

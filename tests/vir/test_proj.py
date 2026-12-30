@@ -17,8 +17,9 @@ needs_numba = pytest.mark.skipif(not pf.HAVE_NUMBA,
 RNG = np.random.default_rng(0)
 ANG = np.linspace(0, 2*np.pi, 7, endpoint=False) + 0.1
 DSO, DSD = 30.0, 50.0
-SQ = dict(du=1.1, dv=1.2, dsrc_p=0.7, dsrc_z=0.9, su=0.2, sv=0.1,
-          ssrc_p=0.3, ssrc_z=-0.2)
+LN = dict(du=1.1, dv=1.2, su=0.2, sv=0.1)
+SRC_P = pf.censpace(4, 0.7, 0.3)           # line-geometry sources
+SRC_Z = pf.censpace(3, 0.9, -0.2)
 
 
 def _adjoint_err(A, At, x, y_shape):
@@ -95,16 +96,31 @@ def test_adjoint_cone(name, A, At):
 
 @pytest.mark.parametrize("module, joseph", [(rd, False), (rd, True),
                                             (dd, None)])
-def test_adjoint_square(module, joseph):
+def test_adjoint_line(module, joseph):
     kw = {} if joseph is None else {"joseph": joseph}
     vol = VOL[:, :, :4]
     name = "rd" if module is rd else "dd"
-    fp = getattr(module, f"{name}_fp_square")
-    bp = getattr(module, f"{name}_bp_square")
+    fp = getattr(module, f"{name}_fp_line")
+    bp = getattr(module, f"{name}_bp_line")
     err = _adjoint_err(
-        lambda x: fp(x, 7, 5, 4, 3, 20.0, 35.0, **SQ, **kw),
-        lambda y: bp(y, vol.shape, 20.0, 35.0, norm=False, **SQ, **kw),
-        vol, (4, 4, 3, 5, 7))
+        lambda x: fp(x, 7, 5, SRC_P, SRC_Z, 20.0, 35.0, **LN, **kw),
+        lambda y: bp(y, vol.shape, SRC_P, SRC_Z, 20.0, 35.0, norm=False,
+                     **LN, **kw),
+        vol, (4, 3, 5, 7))
+    assert err < 1e-5
+
+
+def test_adjoint_line_wide_sources_with_masks():
+    vol = VOL[:, :, :4]
+    m_p = RNG.random((4, 7, 5)) > 0.3
+    m_z = RNG.random((3, 5, 5)) > 0.3
+    kw = dict(wsrc_p=0.6, wsrc_z=0.8, nsrc_lets=5, src_lets_mask_p=m_p,
+              src_lets_mask_z=m_z, **LN)
+    err = _adjoint_err(
+        lambda x: dd.dd_fp_line(x, 7, 5, SRC_P, SRC_Z, 20.0, 35.0, **kw),
+        lambda y: dd.dd_bp_line(y, vol.shape, SRC_P, SRC_Z, 20.0, 35.0,
+                                norm=False, **kw),
+        vol, (4, 3, 5, 7))
     assert err < 1e-5
 
 
@@ -220,31 +236,93 @@ def test_sinogram_layout_is_view_row_column():
                        dd.dd_fp_cone_3d)]
     views.append(asn.sphere_sino_cone_3d(S, [0.0], u_arr, v_arr, DSO,
                                          DSD)[0])
-    for fp in (rd.rd_fp_square, dd.dd_fp_square):
-        views.append(fp(vol, nu, nv, 1, 1, DSO, DSD, d_pix=d_pix)[0, 0, 0])
+    for fp in (rd.rd_fp_line, dd.dd_fp_line):
+        views.append(fp(vol, nu, nv, [0.0], [0.0], DSO, DSD,
+                        d_pix=d_pix)[0, 0])
     for view in views:
         assert view.shape == (nv, nu)
         assert view.sum(axis=0).argmax() > nu//2     # u: last axis
         assert view.sum(axis=1).argmax() > nv//2     # v: rows
 
 
-def test_square_layout_and_values_match_sphere():
+def test_line_layout_and_values_match_sphere():
     S = (0.4, -0.6, 0.2, 2.0)
     d_pix = 0.5
     vol = phantoms.voxelize_sphere(S, (12, 12, 10), d_pix)
-    args = (9, 7, 5, 3, 20.0, 35.0)
-    ref = asn.sphere_sino_square(S, *args, **SQ, n_sub=4)
-    sino_dd = dd.dd_fp_square(vol, *args, **SQ, d_pix=d_pix)
-    sino_rd = rd.rd_fp_square(vol, *args, **SQ, d_pix=d_pix)
-    assert sino_dd.shape == sino_rd.shape == (4, 5, 3, 7, 9)
+    src_p, src_z = pf.censpace(5, 0.7, 0.3), pf.censpace(3, 0.9, -0.2)
+    args = (9, 7, src_p, src_z, 20.0, 35.0)
+    ref = asn.sphere_sino_line(S, *args, **LN, n_sub=4)
+    sino_dd = dd.dd_fp_line(vol, *args, **LN, d_pix=d_pix)
+    sino_rd = rd.rd_fp_line(vol, *args, **LN, d_pix=d_pix)
+    assert sino_dd.shape == sino_rd.shape == (5, 3, 7, 9)
     assert np.abs(sino_dd - ref).max() < 0.1*ref.max()
     assert sino_dd.sum() == pytest.approx(ref.sum(), rel=0.01)
 
-    pt_src, pt_trg, _, _ = asn._square_ends(*args, **SQ, n_sub=1)
+    u = pf.det_censpace(9, LN["du"], LN["su"])
+    v = pf.det_censpace(7, LN["dv"], LN["sv"])
+    p, z, vv, uu = np.meshgrid(src_p, src_z, v, u, indexing="ij")
+    pt_src = np.stack([20.0 + 0*p, p, z], -1)
+    pt_trg = np.stack([-15.0 + 0*p, p + uu, z + vv], -1)
     bins = _pick_bins(ref)
-    brute = _voxel_line_integrals(vol, d_pix, pt_src[..., 0, 0, :],
-                                  pt_trg[..., 0, 0, :], bins)
+    brute = _voxel_line_integrals(vol, d_pix, pt_src, pt_trg, bins)
     assert np.allclose([sino_rd[b] for b in bins], brute, rtol=2e-3)
+
+
+def test_line_wide_source_is_mean_of_point_sources():
+    vol = RNG.random((8, 8, 6)).astype(np.float32)
+    args = (9, 7, SRC_P, SRC_Z, 20.0, 35.0)
+    wide = dd.dd_fp_line(vol, *args, **LN, wsrc_p=0.6, wsrc_z=0.4)
+    n = 24
+    acc = np.zeros_like(wide)
+    for tp in ((np.arange(n) + 0.5)/n - 0.5)*0.6:
+        for tz in ((np.arange(n) + 0.5)/n - 0.5)*0.4:
+            acc += dd.dd_fp_line(vol, 9, 7, SRC_P + tp, SRC_Z + tz, 20.0,
+                                 35.0, **LN)
+    assert np.abs(wide - acc/n**2).max() < 1e-3*wide.max()
+
+
+def test_line_masks_drop_sourcelets():
+    vol = RNG.random((8, 8, 6)).astype(np.float32)
+    m_p = np.ones((4, 9, 2), bool)
+    m_p[:, :, 1] = False                 # keep only the first half
+    m_z = np.ones((3, 7, 1), bool)
+    half = dd.dd_fp_line(vol, 9, 7, SRC_P, SRC_Z, 20.0, 35.0, **LN,
+                         wsrc_p=0.6, nsrc_lets=2, src_lets_mask_p=m_p)
+    shifted = dd.dd_fp_line(vol, 9, 7, SRC_P - 0.15, SRC_Z, 20.0, 35.0,
+                            **LN, wsrc_p=0.3)
+    assert np.allclose(half, shifted, rtol=1e-5, atol=1e-6)
+    m_p[0, 3] = False
+    none = dd.dd_fp_line(vol, 9, 7, SRC_P, SRC_Z, 20.0, 35.0, **LN,
+                         wsrc_p=0.6, nsrc_lets=2, src_lets_mask_p=m_p)
+    assert np.all(none[0, :, :, 3] == 0)
+    with pytest.raises(ValueError, match="mask"):
+        dd.dd_fp_line(vol, 9, 7, SRC_P, SRC_Z, 20.0, 35.0, wsrc_p=0.6,
+                      nsrc_lets=2, src_lets_mask_p=m_z)
+
+
+def test_line_rotations_give_the_other_views():
+    """The volume rotated by -k*pi/2 is the view from angle k*pi/2."""
+    vol = RNG.random((8, 8, 4)).astype(np.float32)
+    ang = np.pi/2
+    cone = dd.dd_fp_cone_3d(vol, [ang], 9, 5, 20.0, 35.0, 1.1, 1.2)[0]
+    line = dd.dd_fp_line(np.rot90(vol, -1, axes=(0, 1)), 9, 5, [0.0],
+                         [0.0], 20.0, 35.0, 1.1, 1.2)[0, 0]
+    assert np.allclose(line, cone, rtol=1e-4, atol=1e-5*cone.max())
+
+
+def test_polyhedron_line_numba_and_numpy_agree():
+    P = asn.box_planes(np.array([0.5, 1.0, 0.0]), np.array([8.0, 6.0, 5.0]))
+    m_p = RNG.random((4, 9, 3)) > 0.3
+    m_z = RNG.random((3, 7, 3)) > 0.3
+    kw = dict(n_sub=2, wsrc_p=1.2, wsrc_z=0.8, nsrc_lets=3,
+              src_lets_mask_p=m_p, src_lets_mask_z=m_z, **LN)
+    a = asn.polyhedron_sino_line(P, 9, 7, SRC_P, SRC_Z, 30.0, 8.0, **kw)
+    setup = asn._line_setup(9, 7, SRC_P, SRC_Z, LN["du"], LN["dv"],
+                            LN["su"], LN["sv"], 2, 3, 1.2, 0.8, m_p, m_z)
+    b = asn._line_chords(lambda s, t: asn.polyhedron_chords(P, s, t),
+                         *setup, 30.0, 8.0)
+    assert np.allclose(a, b, atol=1e-10)
+    assert a.max() > 1.0
 
 
 def test_ellipse_reduces_to_circle_and_rotates():
@@ -305,11 +383,15 @@ def test_fov_check():
         rd.rd_fp_fan_2d(np.ones((40, 40)), ANG, 9, 10.0, 20.0)
 
 
-def test_square_needs_square_volume_and_layout():
-    with pytest.raises(ValueError, match="nx == ny"):
-        dd.dd_fp_square(np.ones((6, 5, 4)), 5, 5, 3, 2, 20.0, 35.0)
+def test_line_checks_volume_and_layout():
+    with pytest.raises(ValueError, match="in front of the sources"):
+        dd.dd_fp_line(np.ones((60, 5, 4)), 5, 5, SRC_P, SRC_Z, 20.0, 35.0)
     with pytest.raises(ValueError, match="expected"):
-        dd.dd_bp_square(np.ones((3, 2, 5, 5, 4)), (6, 6, 4), 20.0, 35.0)
+        dd.dd_bp_line(np.ones((3, 2, 5, 5)), (6, 6, 4), SRC_P, SRC_Z, 20.0,
+                      35.0)
+    with pytest.raises(ValueError, match="expected"):
+        rd.rd_bp_line(np.ones((3, 2, 5, 5)), (6, 6, 4), SRC_P, SRC_Z, 20.0,
+                      35.0)
 
 
 def test_block_sum_is_adjoint_of_upsample():
@@ -349,11 +431,12 @@ def test_numba_par_and_cone_against_analytic():
 
 
 @needs_numba
-def test_numba_square_parallel_kernels_are_adjoint():
+def test_numba_line_parallel_kernels_are_adjoint():
     vol = RNG.random((32, 32, 16)).astype(np.float32)
-    args = (33, 17, 24, 4, 60.0, 100.0)
-    s = dd.dd_fp_square(vol, *args)
+    args = (33, 17, pf.censpace(24), pf.censpace(4), 60.0, 100.0)
+    kw = dict(wsrc_p=0.8, wsrc_z=0.5, nsrc_lets=4)
+    s = dd.dd_fp_line(vol, *args, **kw)
     y = RNG.random(s.shape).astype(np.float32)
-    b = dd.dd_bp_square(y, vol.shape, 60.0, 100.0, norm=False)
+    b = dd.dd_bp_line(y, vol.shape, *args[2:], norm=False, **kw)
     lhs = np.sum(s.astype(float)*y)
     assert lhs == pytest.approx(np.sum(vol.astype(float)*b), rel=1e-5)

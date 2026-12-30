@@ -25,7 +25,7 @@ fixed = load("fixed_core", Path(sys.argv[3]))   # core_funcs cleaned 12-20
 
 import vir
 from vir.acq import Detector, Grid, Scan
-from vir.acq import ray_ends_circular, ray_ends_square
+from vir.acq import ray_ends_circular
 from vir import affine as na
 from vir import analytic_geom as ng
 from vir import coords as ncoord
@@ -214,9 +214,8 @@ for kind, v in (("fan", None), ("fan", vv), ("cone", vv)):
 s_c, t_c = ray_ends_circular(uu, angs, "fan", DSO=50., DSD=80.)
 res["fan source at DSO*(cos, sin) (vir.proj gantry)"] = ok(
     s_c[:, 0, :2], 50*np.c_[np.cos(angs), np.sin(angs)])
-so, to = orays.geom_square(uu, 7., angs)
-sn, tn = ray_ends_square(uu, 7., angs)
-res["ray_ends_square"] = ok(sn, so) and ok(tn, to)
+# geom_square -> ray_ends_square moved to the EGP project
+# (egp.libraries.square_geom), checked there
 
 # ---- masks (original was off-centre; compare with the fixed version)
 im = rng.random((10, 9))

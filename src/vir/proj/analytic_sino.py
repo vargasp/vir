@@ -22,6 +22,9 @@ here:
     n_sub             int         Gauss-Legendre nodes per bin and axis
                                   (1 = value at the bin centre)
     n_quad            int         Gauss-Legendre nodes per axis
+    nsrc_lets         int         sourcelets across a source (line
+                                  geometry); rays start at their centres
+    p_lets, z_lets    (nsrc, n_lets)  sourcelet positions [length]
     dirs, weights     (n_q, 3), (n_q,)  quadrature directions and weights
                                   on the unit sphere (e.g. Lebedev)
 
@@ -29,8 +32,10 @@ Conventions
 -----------
 Geometry is that of vir.proj.pf: source at DSO*(cos, sin, 0), detector
 centre at -(DSD - DSO)*(cos, sin, 0), u_hat = (-sin, cos, 0), v_hat = z;
-parallel rays along (cos, sin, 0) through u*u_hat + v*v_hat. The square
-geometry is that of vir.proj.rd, sinogram (4, nsrc_p, nsrc_z, nv, nu).
+parallel rays along (cos, sin, 0) through u*u_hat + v*v_hat. The line
+geometry is that of vir.proj.dd.dd_fp_line: sources at (DSO, p, z),
+detector point (u, v) at (DSO - DSD, p + u, z + v), sinogram (nsrc_p,
+nsrc_z, nv, nu).
 
 Line integral: rho times chord length, sampled at the bin centre, or
 averaged over the bin with n_sub > 1 (what pd and dd compute; rd samples
@@ -45,7 +50,9 @@ from itertools import combinations
 import numpy as np
 from scipy.spatial import ConvexHull, QhullError
 
-from vir.analytic_geom import plane_from_points
+from vir.analytic_geom import (line_from_points, line_polyhedron_inter,
+                               plane_from_points)
+from vir.proj.pf import HAVE_NUMBA, njit, prange
 
 EPS = 1e-9
 
@@ -92,34 +99,6 @@ def _parallel_ends(ang_arr, u_sub, v_sub):
     pt_src = np.stack(np.broadcast_arrays(-u*s, u*c, v + 0*c), -1)
     r_hat = np.stack(np.broadcast_arrays(c, s, 0*c), -1)
     return pt_src, pt_src + r_hat
-
-
-def _square_ends(nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p, dsrc_z,
-                 su, sv, ssrc_p, ssrc_z, n_sub):
-    """Return source and detector points of the square geometry,
-    (4, nsrc_p, nsrc_z, nv, nu, kv, ku, 3), and Gauss weights wu, wv."""
-    norm = np.array([[-1, 0], [0, -1], [1, 0], [0, 1]], dtype=float)
-    side = np.array([[0, 1], [-1, 0], [0, -1], [1, 0]], dtype=float)
-    u_arr = du*(np.arange(nu) - (nu - 1)/2 + su)
-    v_arr = dv*(np.arange(nv) - (nv - 1)/2 + sv)
-    src_p_arr = dsrc_p*(np.arange(nsrc_p) - (nsrc_p - 1)/2) + ssrc_p
-    src_z_arr = dsrc_z*(np.arange(nsrc_z) - (nsrc_z - 1)/2) + ssrc_z
-    u_sub, wu = _sub_bins(u_arr, du, n_sub)
-    v_sub, wv = _sub_bins(v_arr, dv, n_sub)
-
-    k = (slice(None),) + (None,)*6
-    n_x, n_y = norm[:, 0][k], norm[:, 1][k]
-    s_x, s_y = side[:, 0][k], side[:, 1][k]
-    p = src_p_arr[None, :, None, None, None, None, None]
-    z = src_z_arr[None, None, :, None, None, None, None]
-    u = u_sub[None, None, None, None, :, None, :]
-    v = v_sub[None, None, None, :, None, :, None]
-    pt_src = np.stack(np.broadcast_arrays(-DSO*n_x + p*s_x,
-                                          -DSO*n_y + p*s_y, z + 0*n_x), -1)
-    pt_trg = np.stack(np.broadcast_arrays(pt_src[..., 0] + DSD*n_x + u*s_x,
-                                          pt_src[..., 1] + DSD*n_y + u*s_y,
-                                          z + v), -1)
-    return pt_src, pt_trg, wu, wv
 
 
 def _bin_mean(L, wu, wv):
@@ -177,27 +156,9 @@ def polyhedron_chords(P, pt_src, pt_trg, rho=1.0):
     L : (...) ndarray
         Line integrals [value*length].
     """
-    P = np.asarray(P, dtype=float)
-    pt_src = np.asarray(pt_src, dtype=float)
-    r_vec = np.asarray(pt_trg, dtype=float) - pt_src
-    pt_src, r_vec = np.broadcast_arrays(pt_src, r_vec)
-    r_len = np.linalg.norm(r_vec, axis=-1)
-    # Lines are infinite: t may fall outside [0, 1]
-    t_entry = np.full(r_len.shape, -np.inf)
-    t_exit = np.full(r_len.shape, np.inf)
-    for plane in P:
-        n, d = plane[:3], plane[3]
-        num = d - pt_src @ n
-        den = r_vec @ n
-        parallel = np.abs(den) < EPS*r_len
-        t = np.divide(num, den, out=np.zeros_like(den), where=~parallel)
-        t_entry = np.where(~parallel & (den < 0), np.maximum(t_entry, t),
-                           t_entry)
-        t_exit = np.where(~parallel & (den > 0), np.minimum(t_exit, t),
-                          t_exit)
-        outside = parallel & (num < 0)
-        t_entry = np.where(outside, np.inf, t_entry)
-        t_exit = np.where(outside, -np.inf, t_exit)
+    L = line_from_points(pt_src, pt_trg)
+    t_entry, t_exit = line_polyhedron_inter(L, P, EPS)
+    r_len = np.linalg.norm(L[..., 1, :], axis=-1)
     L = np.where(t_exit > t_entry, (t_exit - t_entry)*r_len, 0.0)
     return rho*np.nan_to_num(L, nan=0.0, posinf=0.0)
 
@@ -498,60 +459,233 @@ def polyhedron_sino_cone_3d(P, ang_arr, u_arr, v_arr, DSO, DSD, du=None,
 
 
 # ----------------------------------------------------------------------------
-# 3-D sinograms: square geometry, (4, nsrc_p, nsrc_z, nv, nu)
+# 3-D sinograms: line geometry, (nsrc_p, nsrc_z, nv, nu)
 # ----------------------------------------------------------------------------
-def sphere_sino_square(S, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0, dv=1.0,
-                       dsrc_p=1.0, dsrc_z=1.0, su=0.0, sv=0.0, ssrc_p=0.0,
-                       ssrc_z=0.0, n_sub=1, rho=1.0):
+def _line_setup(nu, nv, src_p_arr, src_z_arr, du, dv, su, sv, n_sub,
+                nsrc_lets, wsrc_p, wsrc_z, src_lets_mask_p, src_lets_mask_z):
+    """Return sourcelet positions (nsrc, n_lets), Gauss sub-bins with
+    weights, and the masks (nsrc_p, nu, n_lets), (nsrc_z, nv, n_lets)."""
+    src_p_arr = np.atleast_1d(np.asarray(src_p_arr, dtype=float))
+    src_z_arr = np.atleast_1d(np.asarray(src_z_arr, dtype=float))
+    lets = np.arange(nsrc_lets) - (nsrc_lets - 1)/2.0
+    p_lets = src_p_arr[:, None] + lets[None, :]*wsrc_p/nsrc_lets
+    z_lets = src_z_arr[:, None] + lets[None, :]*wsrc_z/nsrc_lets
+    u_sub, wu = _sub_bins(du*(np.arange(nu) - (nu - 1)/2.0 + su), du, n_sub)
+    v_sub, wv = _sub_bins(dv*(np.arange(nv) - (nv - 1)/2.0 + sv), dv, n_sub)
+    masks = []
+    for m, n_src, n_det in ((src_lets_mask_p, src_p_arr.size, nu),
+                            (src_lets_mask_z, src_z_arr.size, nv)):
+        if m is None:
+            m = np.ones((n_src, n_det, nsrc_lets), dtype=bool)
+        m = np.asarray(m, dtype=bool)
+        if m.shape != (n_src, n_det, nsrc_lets):
+            raise ValueError(f"source mask shape {m.shape}: expected "
+                             f"{(n_src, n_det, nsrc_lets)}")
+        masks.append(np.ascontiguousarray(m))
+    return p_lets, z_lets, u_sub, wu, v_sub, wv, masks[0], masks[1]
+
+
+def _line_chords(chords, p_lets, z_lets, u_sub, wu, v_sub, wv, mask_p,
+                 mask_z, DSO, DSD):
+    """Average chords(pt_src, pt_trg) over sub-bins and valid sourcelets
+    (numpy; memory grows with every factor)."""
+    p = p_lets[:, None, None, None, None, None, None, :]
+    z = z_lets[None, :, None, None, None, None, :, None]
+    u = u_sub[None, None, None, :, None, :, None, None]
+    v = v_sub[None, None, :, None, :, None, None, None]
+    pt_src = np.stack(np.broadcast_arrays(DSO + 0*p*z, p + 0*z, z + 0*p), -1)
+    pt_trg = np.stack(np.broadcast_arrays(DSO - DSD + 0*p*z*u*v, p + u + 0*z*v,
+                                          z + v + 0*p*u), -1)
+    L = np.einsum('ijvulkzp,l,k->ijvuzp', chords(pt_src, pt_trg), wv, wu)
+    # m[ip, iz, iv, iu, lz, lp]: sourcelet pair valid for the bin
+    m = (mask_p[:, None, None, :, None, :]
+         * mask_z[None, :, :, None, :, None])
+    n = m.sum(axis=(-2, -1))
+    return np.where(n > 0, (L*m).sum(axis=(-2, -1))/np.maximum(n, 1), 0.0)
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def _polyhedron_line_kernel(P, V, p_lets, z_lets, u_sub, wu, v_sub, wv,
+                            mask_p, mask_z, DSO, DSD, out):
+    """out[ip, iz, iv, iu] = mean chord over sub-bins and valid sourcelets.
+
+    For one direction every plane's ray parameter is linear in the
+    sourcelet (p, z): t_k = a_k + b_k*p + c_k*z, so a ray costs a few
+    multiply-adds per plane; sources whose projected extent misses the
+    polyhedron's bounding box are skipped.
     """
-    Return the square-geometry sinogram of a sphere.
+    nsrc_p, n_lp = p_lets.shape
+    nsrc_z, n_lz = z_lets.shape
+    nu, ku = u_sub.shape
+    nv, kv = v_sub.shape
+    n_pl = P.shape[0]
+    n_v = V.shape[0]
+    big = 1e30
+    for iu in prange(nu):
+        a = np.empty(n_pl)
+        b = np.empty(n_pl)
+        c = np.empty(n_pl)
+        kind = np.empty(n_pl, np.int64)
+        for iv in range(nv):
+            for k_u in range(ku):
+                du_ = u_sub[iu, k_u]
+                for k_v in range(kv):
+                    dv_ = v_sub[iv, k_v]
+                    w = wu[k_u]*wv[k_v]
+                    dx = -DSD
+                    r_len = np.sqrt(dx*dx + du_*du_ + dv_*dv_)
+                    for k in range(n_pl):
+                        nx = P[k, 0]
+                        ny = P[k, 1]
+                        nz = P[k, 2]
+                        num0 = P[k, 3] - nx*DSO
+                        den = nx*dx + ny*du_ + nz*dv_
+                        if abs(den) < 1e-12*r_len:
+                            kind[k] = 0
+                            a[k] = num0
+                            b[k] = -ny
+                            c[k] = -nz
+                        else:
+                            kind[k] = 1 if den > 0.0 else -1
+                            a[k] = num0/den
+                            b[k] = -ny/den
+                            c[k] = -nz/den
+                    # Bounding box of the polyhedron projected along the ray
+                    # onto the source plane
+                    plo = big
+                    phi = -big
+                    zlo = big
+                    zhi = -big
+                    for i in range(n_v):
+                        t = (V[i, 0] - DSO)/dx
+                        pp = V[i, 1] - t*du_
+                        pz = V[i, 2] - t*dv_
+                        plo = min(plo, pp)
+                        phi = max(phi, pp)
+                        zlo = min(zlo, pz)
+                        zhi = max(zhi, pz)
+                    for ip in range(nsrc_p):
+                        if p_lets[ip, n_lp - 1] < plo or p_lets[ip, 0] > phi:
+                            continue
+                        for iz in range(nsrc_z):
+                            if (z_lets[iz, n_lz - 1] < zlo
+                                    or z_lets[iz, 0] > zhi):
+                                continue
+                            acc = 0.0
+                            for lp in range(n_lp):
+                                if not mask_p[ip, iu, lp]:
+                                    continue
+                                pp = p_lets[ip, lp]
+                                for lz in range(n_lz):
+                                    if not mask_z[iz, iv, lz]:
+                                        continue
+                                    pz = z_lets[iz, lz]
+                                    te = -big
+                                    tx = big
+                                    for k in range(n_pl):
+                                        t = a[k] + b[k]*pp + c[k]*pz
+                                        if kind[k] == 1:
+                                            tx = min(tx, t)
+                                        elif kind[k] == -1:
+                                            te = max(te, t)
+                                        elif t < 0.0:
+                                            tx = -big
+                                    if tx > te:
+                                        acc += tx - te
+                            out[ip, iz, iv, iu] += w*acc*r_len
+        # Divide by the number of valid sourcelet pairs
+        for ip in range(nsrc_p):
+            n_p = 0
+            for lp in range(n_lp):
+                n_p += mask_p[ip, iu, lp]
+            for iz in range(nsrc_z):
+                for iv in range(nv):
+                    n_z = 0
+                    for lz in range(n_lz):
+                        n_z += mask_z[iz, iv, lz]
+                    if n_p*n_z > 0:
+                        out[ip, iz, iv, iu] /= n_p*n_z
+
+
+def sphere_sino_line(S, nu, nv, src_p_arr, src_z_arr, DSO, DSD, du=1.0,
+                     dv=1.0, su=0.0, sv=0.0, n_sub=1, wsrc_p=0.0, wsrc_z=0.0,
+                     nsrc_lets=1, src_lets_mask_p=None, src_lets_mask_z=None,
+                     rho=1.0):
+    """
+    Return the line-geometry sinogram of a sphere.
 
     Parameters
     ----------
     S : (4,) array_like
         Sphere [x0, y0, z0, r] [length].
-    nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv, \
-ssrc_p, ssrc_z :
-        As in vir.proj.rd.rd_fp_square (su, sv in bins).
+    nu, nv, src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv :
+        As in vir.proj.dd.dd_fp_line (su, sv in bins).
     n_sub : int, optional
         Gauss nodes per bin and axis; 1 (default) samples the centre.
+    wsrc_p, wsrc_z, nsrc_lets, src_lets_mask_p, src_lets_mask_z : optional
+        Source widths, sourcelets across a source (rays from their
+        centres) and valid sourcelet/bin pairs, as in dd_fp_line.
+        Default: point sources.
     rho : float, optional
         Value inside the sphere. Default is 1.
 
     Returns
     -------
-    sino : (4, nsrc_p, nsrc_z, nv, nu) ndarray
-        Line integrals [value*length].
+    sino : (nsrc_p, nsrc_z, nv, nu) ndarray
+        Line integrals [value*length], averaged over the bin's Gauss nodes
+        and its valid sourcelets; 0 where none is valid.
     """
-    pt_src, pt_trg, wu, wv = _square_ends(nu, nv, nsrc_p, nsrc_z, DSO, DSD,
-                                          du, dv, dsrc_p, dsrc_z, su, sv,
-                                          ssrc_p, ssrc_z, n_sub)
-    return _bin_mean(sphere_chords(S, pt_src, pt_trg, rho), wu, wv)
+    setup = _line_setup(nu, nv, src_p_arr, src_z_arr, du, dv, su, sv, n_sub,
+                        nsrc_lets, wsrc_p, wsrc_z, src_lets_mask_p,
+                        src_lets_mask_z)
+    return _line_chords(lambda s, t: sphere_chords(S, s, t, rho), *setup,
+                        DSO, DSD)
 
 
-def polyhedron_sino_square(P, nu, nv, nsrc_p, nsrc_z, DSO, DSD, du=1.0,
-                           dv=1.0, dsrc_p=1.0, dsrc_z=1.0, su=0.0, sv=0.0,
-                           ssrc_p=0.0, ssrc_z=0.0, n_sub=1, rho=1.0):
+def polyhedron_sino_line(P, nu, nv, src_p_arr, src_z_arr, DSO, DSD, du=1.0,
+                         dv=1.0, su=0.0, sv=0.0, n_sub=1, wsrc_p=0.0,
+                         wsrc_z=0.0, nsrc_lets=1, src_lets_mask_p=None,
+                         src_lets_mask_z=None, rho=1.0):
     """
-    Return the square-geometry sinogram of a convex polyhedron.
+    Return the line-geometry sinogram of a convex polyhedron.
 
     Parameters
     ----------
     P : (n_pl, 4) array_like
         Planes [n, d] with the inside n.x <= d.
-    nu, nv, nsrc_p, nsrc_z, DSO, DSD, du, dv, dsrc_p, dsrc_z, su, sv, \
-ssrc_p, ssrc_z, n_sub, rho :
-        As in sphere_sino_square.
+    nu, nv, src_p_arr, src_z_arr, DSO, DSD, du, dv, su, sv, n_sub, \
+wsrc_p, wsrc_z, nsrc_lets, src_lets_mask_p, src_lets_mask_z, rho :
+        As in sphere_sino_line.
 
     Returns
     -------
-    sino : (4, nsrc_p, nsrc_z, nv, nu) ndarray
-        Line integrals [value*length].
+    sino : (nsrc_p, nsrc_z, nv, nu) ndarray
+        Line integrals [value*length] (float64).
+
+    Notes
+    -----
+    With numba a compiled kernel handles many rays (e.g. 576 sourcelets
+    per bin over 10^5 bins); without it the numpy path holds every ray
+    in memory at once.
     """
-    pt_src, pt_trg, wu, wv = _square_ends(nu, nv, nsrc_p, nsrc_z, DSO, DSD,
-                                          du, dv, dsrc_p, dsrc_z, su, sv,
-                                          ssrc_p, ssrc_z, n_sub)
-    return _bin_mean(polyhedron_chords(P, pt_src, pt_trg, rho), wu, wv)
+    setup = _line_setup(nu, nv, src_p_arr, src_z_arr, du, dv, su, sv, n_sub,
+                        nsrc_lets, wsrc_p, wsrc_z, src_lets_mask_p,
+                        src_lets_mask_z)
+    P = np.asarray(P, dtype=float)
+    if not HAVE_NUMBA:
+        return _line_chords(lambda s, t: polyhedron_chords(P, s, t, rho),
+                            *setup, DSO, DSD)
+    p_lets, z_lets, u_sub, wu, v_sub, wv, mask_p, mask_z = setup
+    out = np.zeros((p_lets.shape[0], z_lets.shape[0], nv, nu))
+    V = polyhedron_vertices(P)
+    if V.shape[0] == 0:
+        return out
+    _polyhedron_line_kernel(P, V, np.ascontiguousarray(p_lets),
+                            np.ascontiguousarray(z_lets),
+                            np.ascontiguousarray(u_sub), wu,
+                            np.ascontiguousarray(v_sub), wv, mask_p, mask_z,
+                            float(DSO), float(DSD), out)
+    return rho*out
 
 
 # ----------------------------------------------------------------------------

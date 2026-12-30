@@ -34,8 +34,8 @@ Gantry
     along (cos ang, sin ang, 0) through u*(-sin ang, cos ang, 0).
 Sinogram
     2-D sino[ia, iu]; 3-D sino[ia, iv, iu], so each view sino[ia] is a
-    detector frame (rows v, columns u) as a camera stores it. The square
-    geometry is sino[k, i_sp, i_sz, iv, iu]. Arguments keep the order
+    detector frame (rows v, columns u) as a camera stores it. The line
+    geometry is sino[i_sp, i_sz, iv, iu]. Arguments keep the order
     (nu, nv, du, dv, su, sv).
 Rotated coordinates (pd, dd)
     p = -sin*x + cos*y   (along u)
@@ -44,7 +44,7 @@ Rotated coordinates (pd, dd)
     mag = 1 for parallel beams.
 Detector shifts
     su and sv are in bins: a shift su moves every bin by su*du. Source
-    shifts of the square geometry (ssrc_p, ssrc_z) are in [length].
+    positions of the line geometry (src_p_arr, src_z_arr) are in [length].
 Forward projection
     Returns line integrals [value*length]. rd samples the line integral at
     each bin centre; pd and dd return its average over the bin.

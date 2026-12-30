@@ -43,8 +43,8 @@ where the data are rich.
 
 import numpy as np
 
-
-from vir.recon.sirt import _safe_inverse
+from vir.recon._shared import (call_back, constrain, safe_inverse,
+                               wants_misfit)
 
 
 def poisson_linearize(n, n0, dn0):
@@ -121,10 +121,11 @@ def wls(sino, fp, bp, img_shape, sino_w=None, n_iter=50, lam=1.0, img0=None,
         after each step. Default is no bounds.
     prox : callable, optional
         Called as prox(img) after each step, before the bounds; returns the
-        new image (e.g. a TV proximal step).
+        new image (e.g. vir.recon.tv.make_prox(lam)).
     callback : callable, optional
-        Called as callback(k, img, misfit) after iteration k (from 1), with
-        misfit = sum sino_w*(sino - fp(img))^2 of the image before that
+        Called as callback(k, img) after iteration k (from 1), or as
+        callback(k, img, misfit) if it takes three arguments, with misfit
+        = sum sino_w*(sino - fp(img))^2 of the image before that
         iteration's step (twice the objective).
     sino_sw : array_like, optional
         sqrt(sino_w) in place of sino_w: used as given, which saves one
@@ -173,7 +174,7 @@ def wls(sino, fp, bp, img_shape, sino_w=None, n_iter=50, lam=1.0, img0=None,
     a1 = np.asarray(fp(m), dtype=np.float32)
     a1 *= sw
     a1 *= sw
-    C = _safe_inverse(bp(a1))                     # 1/D, D = bp(w*fp(mask))
+    C = safe_inverse(bp(a1))                     # 1/D, D = bp(w*fp(mask))
     del a1
     C *= m
     C *= np.float32(lam)
@@ -181,20 +182,15 @@ def wls(sino, fp, bp, img_shape, sino_w=None, n_iter=50, lam=1.0, img0=None,
             else np.asarray(img0, dtype=np.float32))
     img = img0.copy()
     lo, hi = bounds
+    want_misfit = wants_misfit(callback)
     for k in range(1, n_iter + 1):
         resid = np.asarray(fp(img), dtype=np.float32)
         np.subtract(sino, resid, out=resid)
         resid *= sw
-        misfit = float(np.vdot(resid, resid))
+        misfit = float(np.vdot(resid, resid)) if want_misfit else None
         resid *= sw                               # w*(sino - fp(img))
         img += C*bp(resid)
         del resid
-        if prox is not None:
-            img = np.asarray(prox(img), dtype=np.float32)
-        if lo is not None or hi is not None:
-            img = np.clip(img, lo, hi).astype(np.float32)
-        if mask is not None:
-            img = np.where(m > 0, img, img0).astype(np.float32)
-        if callback is not None:
-            callback(k, img, misfit)
+        img = constrain(img, prox, lo, hi, None if mask is None else m, img0)
+        call_back(callback, want_misfit, k, img, misfit)
     return img
