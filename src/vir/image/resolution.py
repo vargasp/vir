@@ -14,12 +14,15 @@ Simulated, noiseless impulses (an exact PSF, no noise, zero background):
     non-zero baseline bias them.
 Real (noisy) data (reconstructions of a small feature):
     find_feature, noise_std, noise_region, noise_acf_halfwidth,
-    noise_cell_size, feature_window, fit_feature_gaussian. These smooth
-    before searching, fit a background, and scale the fit errors for
-    noise that neighbouring voxels share.
+    noise_cell_size, feature_window, fit_feature_gaussian; and the whole
+    analysis of one image, analyse_feature, with feature_profile (data
+    and model along an axis) and blur_pairs (compare several images).
+    These smooth before searching, fit a background, and scale the fit
+    errors for noise that neighbouring voxels share. vt.resolution draws
+    their results.
 Either:
     line_profiles, fit_ellipse, ellipse_points, filter_sobel,
-    blur_difference.
+    blur_difference, fit_width_keys.
 
 Every public function's docstring says which of these it is for.
 
@@ -1064,3 +1067,192 @@ def blur_difference(sigma_a, err_a, sigma_b, err_b):
     if d2.ndim == 0:
         return float(d2), float(e2)
     return d2, e2
+
+
+# ----------------------------------------------------------------------------
+# Real (noisy) data: a whole feature analysis, profiles and comparisons
+# ----------------------------------------------------------------------------
+def _fit_sigmas(fit, ndim):
+    """Return the fitted sigma per axis of a result (either model)."""
+    sx = fit.get("sigma_x", fit.get("sigma_xy"))
+    sy = fit.get("sigma_y", fit.get("sigma_xy"))
+    return (sx, sy, fit["sigma_z"])[:ndim]
+
+
+def fit_width_keys(fit):
+    """
+    Return the width names of a fit result: ("xy", "z") or ("x", "y",
+    "z") in 3-D, ("xy",) or ("x", "y") in 2-D.
+
+    Use with: simulated or real data.
+    """
+    return tuple(k[len("sigma_"):] for k in fit if k.startswith("sigma_"))
+
+
+def analyse_feature(img, c=None, d_vox=1.0, half=12, keep_out=15,
+                    model="xy_z"):
+    """
+    Fit a compact feature and measure the noise around it.
+
+    The steps of a resolution comparison for one image: find the feature
+    (unless c is given), the noise away from it, the noise correlation
+    half-widths and cell size, then a Gaussian fit whose errors are scaled
+    by the cell size.
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    img : (nx, ny) or (nx, ny, nz) array_like
+        Image or volume containing one compact feature.
+    c : (2,) array_like of int, optional
+        Feature position (ix, iy). Default is find_feature(img).
+    d_vox : float or array_like, optional
+        Element size per axis [length]; positions, widths and
+        correlation half-widths are in these units. Default is 1.
+    half : int, optional
+        Half-width of the fitted window in x and y [pixels]. Default 12.
+    keep_out : int, optional
+        Pixels around the feature (in x and y) left out of the noise.
+        Default is 15.
+    model : {"xy_z", "ortho"}, optional
+        As in fit_feature_gaussian. Default is "xy_z".
+
+    Returns
+    -------
+    fit : dict
+        The fitted values by name (amp, x0, y0, [z0,] sigma_..., bg),
+        their errors err_<name>, and cx, cy (the window centre), noise
+        (standard deviation away from the feature), cnr (amp/noise),
+        acf_halfwidth (per axis), cell (elements per independent noise
+        sample).
+    """
+    img = np.asarray(img, dtype=np.float64)
+    d = np.broadcast_to(np.asarray(d_vox, dtype=float), (img.ndim,))
+    from vir.image.masks import box_mask
+    c = tuple(int(v) for v in (c if c is not None else find_feature(img)))
+    noise = noise_std(img, box_mask(img.shape[:2], c, keep_out))
+    hw = np.asarray(noise_acf_halfwidth(noise_region(img, c,
+                                                     keep_out=keep_out)))
+    cell = noise_cell_size(hw)
+    params, err, names = fit_feature_gaussian(img, c, half=half, d_vox=d,
+                                              model=model, cell=cell)
+    fit = dict(zip(names, (float(p) for p in params)))
+    fit.update({f"err_{k}": float(e) for k, e in zip(names, err)})
+    fit.update(cx=c[0], cy=c[1], noise=float(noise),
+               cnr=float(fit["amp"]/noise),
+               acf_halfwidth=tuple(float(h) for h in hw*d),
+               cell=float(cell))
+    return fit
+
+
+def feature_profile(img, fit, axis, half=12, avg=None, d_vox=1.0,
+                    n_model=400):
+    """
+    Return a profile through a fitted feature and the fitted model along
+    it, averaged the same way, with positions measured from the fitted
+    centre (so profiles of shifted images line up).
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    img : (nx, ny) or (nx, ny, nz) array_like
+        The image that was fitted.
+    fit : dict
+        Result of analyse_feature for img.
+    axis : int
+        Axis of the profile (0 x, 1 y, 2 z).
+    half : int, optional
+        Half-width of the window in x and y, as fitted. Default is 12.
+    avg : sequence of int, optional
+        Half-width of the average across the profile, per axis (the entry
+        of axis itself is ignored): the profile is the mean over
+        2*avg + 1 elements around the fitted centre on each other axis.
+        Default averages 5 slices in z for an x or y profile, and 3 x 3
+        pixels in x and y for a z profile.
+    d_vox : float or array_like, optional
+        Element size per axis, as fitted. Default is 1.
+    n_model : int, optional
+        Samples of the model curve. Default is 400.
+
+    Returns
+    -------
+    pos : (n,) ndarray
+        Element positions along axis, from the fitted centre [length].
+    prof : (n,) ndarray
+        The averaged profile.
+    pos_model : (n_model,) ndarray
+        Positions of the model curve [length].
+    model : (n_model,) ndarray
+        The fitted Gaussian plus background, averaged over the same
+        elements across the profile as prof.
+    """
+    img = np.asarray(img, dtype=float)
+    ndim = img.ndim
+    d = np.broadcast_to(np.asarray(d_vox, dtype=float), (ndim,))
+    if avg is None:
+        avg = (1, 1, 0) if axis == 2 else (0, 0, 2)
+        avg = tuple(0 if k == axis else a for k, a in enumerate(avg))
+    w, start = feature_window(img, (fit["cx"], fit["cy"]), half)
+    mu = (fit["x0"], fit["y0"], fit.get("z0", 0.0))[:ndim]
+    sig = _fit_sigmas(fit, ndim)
+
+    index = []
+    weight = 1.0
+    for k in range(ndim):
+        if k == axis:
+            index.append(slice(None))
+            continue
+        a = int(avg[k])
+        i_c = int(round(mu[k]/d[k])) - start[k]
+        i_c = int(np.clip(i_c, a, w.shape[k] - 1 - a))
+        index.append(slice(i_c - a, i_c + a + 1))
+        off = (start[k] + np.arange(i_c - a, i_c + a + 1))*d[k] - mu[k]
+        weight *= np.exp(-off**2/(2*sig[k]**2)).mean()
+    others = tuple(k for k in range(ndim) if k != axis)
+    prof = w[tuple(index)].mean(axis=others) if others else w
+    pos = (start[axis] + np.arange(w.shape[axis]))*d[axis] - mu[axis]
+    pos_model = np.linspace(pos[0], pos[-1], n_model)
+    model = (fit["amp"]*weight*np.exp(-pos_model**2/(2*sig[axis]**2))
+             + fit["bg"])
+    return pos, np.asarray(prof), pos_model, model
+
+
+def blur_pairs(fits, names=None):
+    """
+    Return the extra blur of every pair of images of the same feature.
+
+    Use with: real (noisy) data.
+
+    Parameters
+    ----------
+    fits : sequence of dict
+        Results of analyse_feature (or any fit dicts with sigma_<key> and
+        err_sigma_<key>), one per image, all with the same model.
+    names : sequence of str, optional
+        Image names. Default is "0", "1", ...
+
+    Returns
+    -------
+    pairs : list of dict
+        Per pair (a before b) and width key: a, b (names), axis (the
+        key), d_sigma2 and err (blur_difference, positive when b is
+        blurrier), significant (|d_sigma2| > 2 err) and detectable_sigma
+        (sqrt(2 err), the smallest extra blur the data can detect).
+    """
+    names = [str(i) for i in range(len(fits))] if names is None else names
+    out = []
+    for i in range(len(fits)):
+        for j in range(i + 1, len(fits)):
+            a, b = fits[i], fits[j]
+            for key in fit_width_keys(a):
+                d2, e2 = blur_difference(a[f"sigma_{key}"],
+                                         a[f"err_sigma_{key}"],
+                                         b[f"sigma_{key}"],
+                                         b[f"err_sigma_{key}"])
+                out.append(dict(a=names[i], b=names[j], axis=key,
+                                d_sigma2=d2, err=e2,
+                                significant=bool(abs(d2) > 2*e2),
+                                detectable_sigma=float(np.sqrt(2*e2))))
+    return out

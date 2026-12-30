@@ -126,3 +126,24 @@ or `Path`; ".png" is added when it has no suffix).
 
 - **`multiple_formatter` crashed on NumPy 1.24 and later** (`np.int`); it
   works again, with the same labels.
+
+## New: resolution graphs (`vt.resolution`)
+
+Graphs of `vir.image.resolution` results, from the helical project's
+resolution script. They take plain arrays and dicts (vt never imports
+vir), accept `ax=` and `path=`, and return `(fig, ax)`.
+
+| Function | Draws |
+| --- | --- |
+| `plot_profiles(profiles, labels, ...)` | data points and fitted model per image, from `feature_profile` |
+| `plot_widths(fits, names, units, ...)` | fitted sigmas with +-1 error |
+| `plot_blur_differences(pairs, units, n_err=2, ...)` | sigma^2 differences of every pair, from `blur_pairs` |
+| `plot_mtf(mtfs, freqs, labels, level, ...)` | MTF curves, from `mtf_radial` |
+
+## Image files are read and written by vos
+
+vt now imports vos. `vt.read_tiff`, `vt.read_tiff_rows` and
+`vt.write_tiff` are `vos.images`' functions; `vt.write_png` and
+`vt.write_gif` add the x-across, y-up orientation and call `vos.write_png`
+and `vos.write_gif`. Results are unchanged. Writers, and
+`vt.show_or_save`, now create the folder they write into.

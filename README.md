@@ -1,17 +1,29 @@
 # vir
 
 Python libraries for tomographic imaging and analysis, shared across
-projects. The repository holds four packages:
+projects. The repository holds five packages:
 
 | Package | What it does | Needs |
 |---|---|---|
 | `vir` | geometry, CT projectors (`vir.proj`), reconstruction (`vir.recon`), sinogram calibration and helical rebinning (`vir.sino`), image analysis (`vir.image`), phantoms | numpy, scipy; numba (optional) |
-| `vt` | plotting, and all image file reading and writing | numpy, matplotlib, Pillow |
-| `vos` | OS-agnostic file paths (macOS, Windows, Linux), including Box folders | standard library |
+| `vt` | plotting (including resolution graphs, `vt.resolution`); image files in vt's x-across, y-up convention | numpy, matplotlib, vos |
+| `vos` | every file and path: data files (JSON, STL), image files as stored (TIFF, PNG, GIF), OS-agnostic paths (macOS, Windows, Linux, Box folders) and the rules for finding, checking and creating files and folders | numpy, Pillow |
+| `vlab` | analyses that combine the others into results in one call, e.g. `vlab.resolution.compare_resolution` | vir, vt, vos |
 | `xcompy` | NIST XCOM attenuation, x-ray spectra, beam hardening, polychromatic line integrals | numpy, scipy |
 
-vir does no plotting and never reads or writes files: that is vt's job, so
-vir runs anywhere numpy does.
+Imports run one way, so there are never cycles:
+
+```text
+vos     files and paths                   imports nothing of ours
+vir     numbers                           imports nothing of ours
+vt      drawing                           may import vos
+vlab    analyses with outputs             imports vir, vt, vos
+project scripts                           call any of them
+```
+
+vir does no plotting and never reads or writes files, so it runs anywhere
+numpy and scipy do. Code that produces results for a project lives in the
+project; vir's `scripts/` holds only the examples.
 
 ## Repository structure
 
@@ -33,13 +45,14 @@ vir/
 │   │   │                 registration, quality
 │   │   ├── deprecated/   archived projectors (never imported by vir)
 │   │   └── MIGRATION.md
-│   ├── vt/               plot.py, files.py, ticks.py
-│   ├── vos/              paths.py
+│   ├── vt/               plot.py, files.py, ticks.py, resolution.py
+│   ├── vos/              paths.py, files.py, images.py
+│   ├── vlab/             resolution.py
 │   └── xcompy/           attenuation.py, spectrum.py, beamhard.py,
 │                         line_ints.py, data/
 ├── tests/                one folder per package
-├── scripts/              examples/ (figures + checks), run_examples.py,
-│                         archive/ for old scratch
+├── scripts/              examples/ (figures + checks), run_examples.py
+├── moved_out/            code waiting to move to its project
 ├── docs/                 STYLE.md and reference papers
 ├── data/
 └── notebooks/
@@ -47,7 +60,7 @@ vir/
 
 ## Purpose of folders
 
-- `src/vir/`, `src/vt/`, `src/vos/`, `src/xcompy/`: importable library
+- `src/vir/`, `src/vt/`, `src/vos/`, `src/vlab/`, `src/xcompy/`: importable library
   code
 - `tests/`: automated tests for the libraries
 - `scripts/`: example scripts that draw figures explaining a module and
@@ -91,7 +104,7 @@ picked up without reinstalling. With pip alone (no conda),
 ## Verify installation
 
 ```bash
-python -c "import vir, vt, vos, xcompy; print(vir.__file__)"
+python -c "import vir, vt, vos, vlab, xcompy; print(vir.__file__)"
 ```
 
 ## Run tests
@@ -166,7 +179,7 @@ The full style guide is [`docs/STYLE.md`](docs/STYLE.md); the essentials:
 - **Style:** numpy-style docstrings, lines of 79 characters or fewer,
   `pathlib` for paths so code runs on macOS, Windows and Linux.
 - **Dependencies:** numpy, scipy, matplotlib and (optionally) numba only;
-  Pillow only in vt.
+  Pillow only in vos.
 
 ## Upgrading code written for the old vir
 
@@ -237,7 +250,7 @@ Avoid manual path modifications like `sys.path.append(...)`.
 
 - Keep reusable logic in `src/`; project-specific code and data belong in
   the project
-- vir functions take and return arrays: read and write files with vt in
+- vir functions take and return arrays: read and write files with vos in
   your own code
 - Use notebooks for exploration, not as the main home of production code
 - Keep only small, appropriate files in `data/`

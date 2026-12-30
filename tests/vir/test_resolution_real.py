@@ -180,3 +180,55 @@ def test_blur_difference():
     d2, e2 = res.blur_difference([2.0, 3.0], [0.1, 0.1], [2.0, 3.0],
                                  [0.1, 0.1])
     assert np.allclose(d2, 0.0) and e2.shape == (2,)
+
+
+# ---- whole-feature analysis, profiles and pairs ----------------------------
+def _particle(sigma, mu=(30.4, 28.7, 14.2), seed=0, shape=(60, 60, 40),
+              d_vox=(1.0, 1.0, 0.5)):
+    rng = np.random.default_rng(seed)
+    return (feature(shape, mu, sigma, amp=40.0, bg=100.0, d_vox=d_vox)
+            + rng.normal(0, 1.0, shape))
+
+
+def test_analyse_feature_recovers_widths():
+    d = (1.0, 1.0, 0.5)
+    fit = res.analyse_feature(_particle((1.8, 1.8, 2.2)), d_vox=d)
+    assert res.fit_width_keys(fit) == ("xy", "z")
+    assert abs(fit["sigma_xy"] - 1.8) < 3*fit["err_sigma_xy"] + 0.02
+    assert abs(fit["sigma_z"] - 2.2) < 3*fit["err_sigma_z"] + 0.02
+    assert (fit["cx"], fit["cy"]) == (30, 29)
+    assert fit["cnr"] == pytest.approx(40.0, rel=0.1)
+    assert len(fit["acf_halfwidth"]) == 3 and fit["cell"] >= 1
+    ortho = res.analyse_feature(_particle((1.8, 1.8, 2.2)), (30, 29), d,
+                                model="ortho")
+    assert res.fit_width_keys(ortho) == ("x", "y", "z")
+
+
+def test_feature_profile_matches_model_without_noise():
+    d = (1.0, 1.0, 0.5)
+    img = feature((60, 60, 40), (30.4, 28.7, 14.2), (1.8, 1.8, 2.2),
+                  amp=40.0, bg=100.0, d_vox=d)
+    fit = res.analyse_feature(img + 1e-3*RNG.standard_normal(img.shape),
+                              d_vox=d)
+    for axis in (0, 1, 2):
+        pos, prof, pos_m, model = res.feature_profile(img, fit, axis,
+                                                      d_vox=d)
+        assert pos.shape == prof.shape and pos_m.shape == model.shape
+        assert np.allclose(np.interp(pos, pos_m, model), prof, atol=0.05)
+        assert abs(pos_m[np.argmax(model)]) < 0.05     # aligned on centre
+
+
+def test_blur_pairs_sign_and_count():
+    d = (1.0, 1.0, 0.5)
+    fits = [res.analyse_feature(_particle(s, seed=k), d_vox=d)
+            for k, s in enumerate(((1.6, 1.6, 2.0), (2.3, 2.3, 2.0),
+                                   (1.6, 1.6, 2.0)))]
+    pairs = res.blur_pairs(fits, ["a", "b", "c"])
+    assert len(pairs) == 3*2                         # 3 pairs x (xy, z)
+    ab = next(p for p in pairs if (p["a"], p["b"], p["axis"])
+              == ("a", "b", "xy"))
+    assert ab["d_sigma2"] > 0 and ab["significant"]
+    ac = next(p for p in pairs if (p["a"], p["b"], p["axis"])
+              == ("a", "c", "xy"))
+    assert not ac["significant"]
+    assert res.blur_pairs(fits[:2])[0]["a"] == "0"

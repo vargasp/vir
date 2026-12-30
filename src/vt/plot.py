@@ -30,12 +30,12 @@ Importing vt changes no matplotlib settings; call set_style() for the
 house style (600 dpi, serif fonts).
 """
 
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib import ticker
 from mpl_toolkits.axes_grid1 import make_axes_locatable
+
+from vos.paths import ensure_parent, with_suffix
 
 
 # ----------------------------------------------------------------------------
@@ -133,17 +133,15 @@ def show_or_save(fig, path=None, dpi=1000):
     fig : matplotlib Figure
         Figure.
     path : str or Path, optional
-        Output file; ".png" is added when it has no suffix. Default is None:
-        show the figure.
+        Output file; ".png" is added when it has no suffix, and its folder
+        is created. Default is None: show the figure.
     dpi : int, optional
         Resolution of the saved file. Default is 1000.
     """
     if path is None:
         plt.show()
         return
-    path = Path(path)
-    if not path.suffix:
-        path = path.with_suffix(".png")
+    path = ensure_parent(with_suffix(path, ".png"))
     fig.savefig(path, bbox_inches="tight", dpi=dpi)
     plt.close(fig)
 

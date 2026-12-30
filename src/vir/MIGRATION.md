@@ -525,7 +525,7 @@ checked against analytic phantoms (values 1.0000 inside, 0 outside).
 |---|---|
 | `iter/sirt_dd.py`, `iter/sirt_numba.py`: `sirt(sino, W_sino, W_img, gem_prms, img_prms, src_prms, det_prms, srt_prms)` | `vir.recon.sirt.sirt(sino, fp, bp, img_shape, n_iter, lam, img0, sino_w, nonneg, callback)` |
 | `fast_divide1`, `fast_divide2` | inside `sirt` |
-| test blocks at the end of both files | `scripts/sirt_square.py` |
+| test blocks at the end of both files | `moved_out/pyramid/sirt_square.py` |
 | `iter/siddons.c`, `siddons.h` | `vir/deprecated/` (see [Archived, moved out and deleted files](#archived-moved-out-and-deleted-files)) |
 
 `sirt` takes any forward projector and its adjoint, so the square-geometry
@@ -785,8 +785,8 @@ docstring starts with a "Use with:" line. Nothing was renamed.
   They read widths off half-maximum crossings or fit with no background,
   so noise and a non-zero baseline bias them.
 - **Real (noisy) data:** new, from the helical project's
-  `compare_resolution.py` (now `moved_out/helical/compare_resolution.py`,
-  rebuilt on these):
+  `compare_resolution.py` (now `moved_out/helical/plot_imp_resolution.py`,
+  a short script on these, vt.resolution and vos):
 
 | Script function | New | Notes |
 |---|---|---|
@@ -798,6 +798,10 @@ docstring starts with a "Use with:" line. Nothing was renamed.
 | `fit_gauss3d(vol, cy, cx, dz, half)` | `fit_feature_gaussian(img, c, half, half_z, d_vox, model, cell)` | 2-D or 3-D; `model="xy_z"` (the script's) or `"ortho"`; errors times `sqrt(cell)`; positions from element 0 |
 | window cut inside `fit_gauss3d` | `feature_window(img, c, half, half_z)` | returns the window and its start index |
 | `blur_difference(a, b, key)` | `blur_difference(sigma_a, err_a, sigma_b, err_b)` | arrays work too |
+| `analyse_volume(vol, name, dz, c, model)` | `analyse_feature(img, c, d_vox, half, keep_out, model)` | returns the fit dict without the name; `acf_halfwidth` per axis in `d_vox` units |
+| `pairs(rows)` | `blur_pairs(fits, names)` | |
+| `width_keys(row)` | `fit_width_keys(fit)` | |
+| profile and model averaging inside `graph_x_profiles`, `graph_z_profiles` | `feature_profile(img, fit, axis, half, avg, d_vox)` | any axis; returns `(pos, prof, pos_model, model)`; the graphs are `vt.resolution.plot_profiles` |
 
 - **Either:** `line_profiles`, `fit_ellipse`, `ellipse_points`,
   `filter_sobel`, `blur_difference`.
@@ -806,8 +810,10 @@ Differences from the script's calculations: `noise_region` could reach
 across a small volume and include the feature (a 35-pixel block on a
 60-pixel axis), which inflated the noise correlation and so the errors;
 it now stops `keep_out` short. The noise cell uses the y half width too.
-On the same data the fits are identical and the errors within a few
-percent (`verify/compare_resolution_script.py`).
+On the same data the fits were identical and the errors within a few
+percent when the script was first moved. The current
+`plot_imp_resolution.py` gives exactly the numbers and graphs of the
+version it replaced (`verify/compare_imp_resolution.py`).
 
 ---
 
@@ -865,6 +871,16 @@ to the project that uses it.
   held 0/1 masks. The masks count a voxel whose centre is exactly on the
   surface as inside (the old test was strict).
 
+### New shapes
+
+- `voxelize_polyhedron(P, shape, d_pix, rho, n_quad)`: exact voxel
+  fractions of a convex polyhedron given as planes `[n, d]`, inside
+  `n.x <= d`.
+- `voxelize_mesh(tri, shape, d_pix, rho, n_sub)` and `mesh_volume(tri)`:
+  closed triangle meshes, `(n_tri, 3, 3)`; exact in z, `n_sub` x `n_sub`
+  sample lines per voxel in x and y. vir reads no files: load an STL file
+  with `vos.read_stl(path)` and pass the triangles.
+
 ---
 
 ## New functions moved from tomo-tools
@@ -920,8 +936,8 @@ or prints when one is missing (import the one you want explicitly).
 | Old | New |
 |---|---|
 | `processing/Example_Scripts/spectrums_examples.py` | `scripts/examples/xcompy_spectrum.py`, ported to `xcompy.Spectrum` (Boone120kV; the Accuray spectra moved out); now plots beam hardening and checks its numbers |
-| `tv.py`, `processing/sphere_test.py`, `processing/rot_img.py` | `scripts/archive/`, as they were: they need removed modules or scikit-image |
-| second half of `images.py` (wobble phantom views) | `scripts/archive/wobble_views.py`, as it was (machine-specific paths, undefined arrays) |
+| `tv.py`, `processing/sphere_test.py`, `processing/rot_img.py` | `moved_out/archive/`, as they were: they need removed modules or scikit-image |
+| second half of `images.py` (wobble phantom views) | `moved_out/archive/wobble_views.py`, as it was (machine-specific paths, undefined arrays) |
 
 **Moved out of the library:**
 

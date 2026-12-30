@@ -75,10 +75,10 @@ DEST = {
         "moved_out/helical/plot_helical_sampling.py",
     "processing/proj2.py": D + "proj2.py",
     "processing/reconstruction.py": S + "recon/fbp.py",
-    "processing/rot_img.py": "scripts/archive/rot_img.py",
+    "processing/rot_img.py": "moved_out/archive/rot_img.py",
     "processing/sino_tools.py": "src/xcompy/line_ints.py",
     "processing/spectrums.py": "src/xcompy/spectrum.py",
-    "processing/sphere_test.py": "scripts/archive/sphere_test.py",
+    "processing/sphere_test.py": "moved_out/archive/sphere_test.py",
     "processing/transformation.py": S + "image/polar.py",
     "processing/vir_vert.py": "deleted",
     "proj/__init__.py": S + "proj/__init__.py",
@@ -95,7 +95,7 @@ DEST = {
     "sinogram.py": S + "sino/rotation.py",
     "test_vos.py": "tests/vos/test_paths.py",
     "trajectory.py": S + "sino/helical.py",
-    "tv.py": "scripts/archive/tv.py",
+    "tv.py": "moved_out/archive/tv.py",
 }
 
 orig_files = sorted(p.relative_to(ORIG).as_posix() for p in ORIG.rglob("*")

@@ -1,7 +1,7 @@
 # Migration notes for the 2026 reset
 
-The 2026 reset reorganised the four packages in `src/` (vir, vt, vos and
-xcompy): consistent names, one style, numpy-style docstrings, no
+The 2026 reset reorganised the packages in `src/` (vir, vt, vos and
+xcompy, and added vlab): consistent names, one style, numpy-style docstrings, no
 scikit-image, and bug fixes. Breaking changes were allowed, and no
 compatibility aliases are kept, so old code needs updating. Each package
 has its own notes, with old and new names and, most important, the
@@ -10,7 +10,10 @@ has its own notes, with old and new names and, most important, the
 - [`src/vir/MIGRATION.md`](src/vir/MIGRATION.md): start with its list of
   the changes most likely to affect your results
 - [`src/vt/MIGRATION.md`](src/vt/MIGRATION.md): plotting and image files
-- [`src/vos/MIGRATION.md`](src/vos/MIGRATION.md): OS-agnostic paths
+- [`src/vos/MIGRATION.md`](src/vos/MIGRATION.md): files and paths (now
+  every file: JSON, STL, images as stored) and the path rules
+- `src/vlab/`: new; analyses that combine vir, vt and vos (no old code
+  maps to it except the helical project's resolution script)
 - [`src/xcompy/MIGRATION.md`](src/xcompy/MIGRATION.md): attenuation,
   spectra, beam hardening and line integrals (now keV everywhere)
 
@@ -62,7 +65,7 @@ The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
 | `dering/0031-9155_54_12_018.pdf` | `docs/0031-9155_54_12_018.pdf` |
 | `filtration.py` | `vir.recon.filtration` |
 | `fwhm.py` | `vir.image.resolution` |
-| `images.py` | `vt.ticks`; the rest to `scripts/archive/wobble_views.py` |
+| `images.py` | `vt.ticks`; the rest to `moved_out/archive/wobble_views.py` |
 | `intersection_sino.py` | `vir.proj.analytic_sino`; voxelised shapes to `vir.phantoms` |
 | `iter/siddons.c` | `vir/deprecated/siddons.c` (archived) |
 | `iter/siddons.h` | `vir/deprecated/siddons.h` (archived) |
@@ -83,10 +86,10 @@ The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
 | `processing/plot_helical_sampling.py` | `moved_out/helical/plot_helical_sampling.py`, ported to the new vir |
 | `processing/proj2.py` | `vir/deprecated/proj2.py` (archived); fan-beam backprojectors to `vir.recon.fbp` |
 | `processing/reconstruction.py` | `vir.recon.fbp` |
-| `processing/rot_img.py` | `scripts/archive/rot_img.py` |
+| `processing/rot_img.py` | `moved_out/archive/rot_img.py` |
 | `processing/sino_tools.py` | `xcompy.line_ints`; view and column arrays to `vir.acq` |
 | `processing/spectrums.py` | `xcompy.spectrum` |
-| `processing/sphere_test.py` | `scripts/archive/sphere_test.py` |
+| `processing/sphere_test.py` | `moved_out/archive/sphere_test.py` |
 | `processing/transformation.py` | `vir.image.polar` |
 | `processing/vir_vert.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
 | `proj/__init__.py` | `vir.proj` |
@@ -103,14 +106,16 @@ The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
 | `sinogram.py` | `vir.sino.rotation`; TIFF reading to `vt.files` |
 | `test_vos.py` | `tests/vos/test_paths.py` |
 | `trajectory.py` | `vir.sino.helical` |
-| `tv.py` | `scripts/archive/tv.py` |
+| `tv.py` | `moved_out/archive/tv.py` |
 
 Files outside the packages:
 
-- `scripts/`: runnable example scripts; `scripts/archive/` keeps old
-  scratch scripts that need removed modules (see `scripts/README.md`).
-- `moved_out/`: project-specific code that left the library, one folder
-  per project (`pyramid/`, `derenzo/`, `helical/`, `comp_vision/`). Move each into its project.
+- `scripts/`: only the examples and their runner; scripts that produce
+  results live in project folders.
+- `moved_out/`: code that left the library, one folder per project
+  (`pyramid/`, `derenzo/`, `helical/`, `comp_vision/`), plus `archive/`
+  with old scratch scripts that need removed modules. Move each into its
+  project, or delete it.
 - `docs/`: reference papers.
 - `verify/`: the scripts that compared the new code with the old code
   during the reset. They need the old sources and can be deleted once you

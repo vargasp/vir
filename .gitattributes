@@ -1,2 +1,24 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Line endings: stored and checked out as LF on every machine (macOS,
+# Windows, Linux), whatever each computer's core.autocrlf setting is.
+* text=auto eol=lf
+
+# Windows batch files need CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# xcompy's NIST XCOM tables (extensionless numbered files) are text
+src/xcompy/data/MDATX3.* text eol=lf
+
+# Binary formats: never converted or diffed as text
+*.png binary
+*.gif binary
+*.jpg binary
+*.tif binary
+*.tiff binary
+*.npy binary
+*.npz binary
+*.h5 binary
+*.hdf5 binary
+*.stl binary
+*.pdf binary
+*.zip binary

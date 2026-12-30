@@ -141,18 +141,33 @@ transpose before another can use its output.
   in vt; numba optional, in vir's projectors and reconstruction. No
   scikit-image. The four packages never import each other.
 - **No files in vir:** vir functions take arrays and numbers and return
-  them; they never read or write the disk. Loading and saving images is
-  done with vt, anything else in scripts. Project data stays in the
-  project.
+  them; they never read or write the disk. Every file is read and written
+  by vos (vt's image functions add the display orientation and call vos).
+  Project data stays in the project.
+- **Imports run one way:** vos and vir import nothing of ours; vt may
+  import vos; vlab imports vir, vt and vos; nothing imports vlab. vt
+  draws plain arrays and dicts (the resolution graphs take the results of
+  vir functions, not vir objects), and vos returns plain arrays and dicts.
+- **Paths follow vos's rules** (vos.paths docstring): check inputs with
+  require_file / require_dir, create outputs with ensure_dir /
+  ensure_parent, add suffixes with with_suffix, search with find_files /
+  find_dirs (natural order, no hidden names), and turn paths written
+  elsewhere into this machine's with native_path.
+- **vlab holds no calculations:** each step is a tested function of vir,
+  vt or vos; vlab only ties them together into results and files.
 - **Package data (xcompy only):** found with
   `Path(__file__).parent / "data"`, using the folder's exact case, opened
   with `with` and an explicit encoding.
 - **No plotting in vir:** library modules do not import matplotlib.
 - **Nothing runs on import:** a module defines constants, functions and
   classes only. It does not change global settings (`plt.rcParams`,
-  `Image.MAX_IMAGE_PIXELS`), print, or load data. Scripts go in `scripts/`
-  under `if __name__ == "__main__":`, which Windows also requires for
+  `Image.MAX_IMAGE_PIXELS`), print, or load data. Runnable code goes under
+  `if __name__ == "__main__":`, which Windows also requires for
   multiprocessing.
+- **Where scripts live:** `scripts/` holds only the examples (figures and
+  checks) and their runner. Scripts that produce results live in their
+  project folders and call vlab, vir, vt and vos; an analysis several
+  projects need becomes a vlab function.
 - **Operating systems:** paths are `pathlib.Path` objects built with `/`,
   never with string separators; functions accept `str` or `Path`. No
   hard-coded user folders, drive letters or shell commands. File names

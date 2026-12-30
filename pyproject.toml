@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vir"
 version = "0.2.0"
-description = "Tomographic imaging and analysis: vir, vt, vos and xcompy"
+description = "Tomographic imaging and analysis: vir, vt, vos, vlab and xcompy"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

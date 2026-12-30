@@ -43,3 +43,76 @@ def test_polyfit2d_recovers_surface():
     assert np.allclose(coef, [[1, 0, -3], [2, 0.5, 0]], atol=1e-10)
     coef = vir.polyfit2d(x, y, z, 2, 2, order=2)[0].reshape(3, 3)
     assert coef[2, 2] == 0 and coef[1, 2] == 0
+
+
+# ---- convex polyhedra and triangle meshes ----------------------------------
+def _box_planes(lo, hi):
+    eye = np.eye(3)
+    return np.vstack([np.c_[eye, hi], np.c_[-eye, -np.asarray(lo)]])
+
+
+def _box_mesh(lo, hi):
+    """12 outward triangles of an axis-aligned box."""
+    c = np.array([[lo[0] if i & 1 == 0 else hi[0],
+                   lo[1] if i & 2 == 0 else hi[1],
+                   lo[2] if i & 4 == 0 else hi[2]] for i in range(8)])
+    quads = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3),
+             (0, 4, 6, 2), (1, 3, 7, 5)]
+    return c[np.array([t for a, b, cc, d in quads
+                       for t in ((a, b, cc), (a, cc, d))])]
+
+
+def _box_fractions(lo, hi, shape):
+    out = np.ones(shape)
+    for ax, n in enumerate(shape):
+        b = np.arange(n + 1) - n/2
+        f = np.clip(np.minimum(b[1:], hi[ax]) - np.maximum(b[:-1], lo[ax]),
+                    0, 1)
+        sl = [None]*3
+        sl[ax] = slice(None)
+        out = out*f[tuple(sl)]
+    return out
+
+
+def test_voxelize_polyhedron_box_is_exact():
+    lo, hi = (-2.3, -1.1, -3.05), (1.7, 2.45, 0.6)
+    vol = phantoms.voxelize_polyhedron(_box_planes(lo, hi), (8, 8, 8))
+    assert np.allclose(vol, _box_fractions(lo, hi, (8, 8, 8)), atol=1e-6)
+
+
+def test_voxelize_polyhedron_tetrahedron_volume():
+    v = 3.7*np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]) - 1.3
+    c = v.mean(0)
+    P = []
+    for f in ((0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)):
+        n = np.cross(v[f[1]] - v[f[0]], v[f[2]] - v[f[0]])
+        if n @ (c - v[f[0]]) > 0:
+            n = -n
+        P.append(np.r_[n, n @ v[f[0]]])
+    vol = phantoms.voxelize_polyhedron(P, (8, 8, 8), rho=2.0)
+    assert vol.sum() == pytest.approx(2.0*3.7**3/6, rel=1e-5)
+
+
+def test_voxelize_mesh_box_matches_exact_fractions():
+    # x, y faces on multiples of 1/n_sub: the midpoint rule is then exact
+    lo, hi = (-2.25, -1.5, -3.05), (1.75, 2.0, 0.6)
+    tri = _box_mesh(lo, hi)
+    assert phantoms.mesh_volume(tri) == pytest.approx(4*3.5*3.65)
+    vol = phantoms.voxelize_mesh(tri, (8, 8, 8), n_sub=4)
+    assert np.allclose(vol, _box_fractions(lo, hi, (8, 8, 8)), atol=1e-6)
+    flipped = phantoms.voxelize_mesh(tri[:, ::-1], (8, 8, 8), n_sub=4)
+    assert phantoms.mesh_volume(tri[:, ::-1]) < 0
+    assert np.allclose(flipped, vol)                 # inward mesh works
+
+
+def test_voxelize_mesh_matches_polyhedron():
+    lo, hi = (-2.3, -1.1, -3.05), (1.7, 2.45, 0.6)
+    n_sub = 8
+    mesh = phantoms.voxelize_mesh(_box_mesh(lo, hi), (8, 8, 8), n_sub=n_sub)
+    poly = phantoms.voxelize_polyhedron(_box_planes(lo, hi), (8, 8, 8))
+    # midpoint rule in x, y: each face is placed to within 1/(2 n_sub) voxel
+    size = np.subtract(hi, lo)
+    tol = np.sum(size.prod()/size[:2])/n_sub
+    assert abs(mesh.sum() - poly.sum()) <= tol
+    assert np.abs(mesh - poly).max() <= 1/n_sub + 1e-6
+    assert np.allclose(mesh[poly > 0.999], 1.0)        # full voxels exact

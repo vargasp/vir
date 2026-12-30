@@ -181,3 +181,28 @@ def test_plot_lines_shared_error_bars(tmp_path):
     fig, ax = vt.plot_lines(np.arange(4.0), err=0.5, path=tmp_path/"e")
     assert (tmp_path/"e.png").exists()
 
+
+
+# ---- vt.resolution -----------------------------------------------------------
+def test_resolution_graphs(tmp_path):
+    pos = np.linspace(-5, 5, 11)
+    prof = [(pos, np.exp(-pos**2/4), np.linspace(-5, 5, 50),
+             np.exp(-np.linspace(-5, 5, 50)**2/4))]*2
+    fig, ax = vt.resolution.plot_profiles(prof, ["a", "b"], "x profile",
+                                          data_alpha=0.5)
+    assert len(ax.lines) == 4 and ax.lines[0].get_alpha() == 0.5
+    fits = [dict(sigma_xy=1.5, err_sigma_xy=0.1, sigma_z=2.0, err_sigma_z=0.2),
+            dict(sigma_xy=1.7, err_sigma_xy=0.1, sigma_z=2.1, err_sigma_z=0.2)]
+    fig, ax = vt.resolution.plot_widths(fits, ["a", "b"], {"z": "rows"},
+                                        path=tmp_path / "w.png")
+    assert (tmp_path / "w.png").exists()
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == \
+        ["sigma_xy", "sigma_z (rows)"]
+    pairs = [dict(a="a", b="b", axis="xy", d_sigma2=0.6, err=0.2),
+             dict(a="a", b="b", axis="z", d_sigma2=0.1, err=0.3)]
+    vt.resolution.plot_blur_differences(pairs, {"z": "rows"},
+                                        path=tmp_path / "d.png")
+    assert (tmp_path / "d.png").exists()
+    f = np.linspace(0, 0.5, 20)
+    fig, ax = vt.resolution.plot_mtf([np.exp(-f*5)], [f], ["a"], level=0.1)
+    assert ax.get_ylim() == (0, 1.05)
