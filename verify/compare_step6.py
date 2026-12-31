@@ -2,11 +2,13 @@
 Compare step 6 (vir.image, vir.phantoms, vir.polyfit2d) with the
 original code.
 
-Usage: python -I compare_step6.py ORIG_VIR NEW_SRC DERENZO_CSV MOVED_OUT
+Usage: python -I compare_step6.py ORIG_VIR NEW_SRC DERENZO_CSV
     ORIG_VIR      the original vir folder
     NEW_SRC       the new src folder
-    DERENZO_CSV   derenzo3d.csv (now kept in the project)
-    MOVED_OUT     the moved_out/derenzo folder
+    DERENZO_CSV   derenzo3d.csv, which the old phantoms module needs (now
+                  kept in the derenzo project)
+
+The Derenzo phantom itself left vir; the derenzo project tests it.
 
 Old 2-D images from meshgrid(x, y) are (ny, nx); new ones are (nx, ny).
 The dering and ellipse checks need scikit-image (the old code uses it).
@@ -22,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-ORIG, NEW, DERENZO, MOVED = (Path(p) for p in sys.argv[1:5])
+ORIG, NEW, DERENZO = (Path(p) for p in sys.argv[1:4])
 
 tmp = Path(tempfile.mkdtemp())
 pkg = tmp/"oldvir"
@@ -48,7 +50,6 @@ for name, rel in sources.items():
     (pkg/f"{name}.py").write_text(text, encoding="utf-8")
 sys.path.insert(0, str(tmp))
 sys.path.insert(0, str(NEW))
-sys.path.insert(0, str(MOVED))
 
 import oldvir.image_analysis as o_ia  # noqa: E402
 import oldvir.phantoms as o_ph  # noqa: E402
@@ -323,11 +324,6 @@ check("polyfit2d works with kx != ky",
 
 # ---- phantoms and masks --------------------------------------------------------
 print("phantoms, masks")
-table = np.loadtxt(DERENZO, delimiter=',')
-from derenzo import derenzo_spheres  # noqa: E402
-check("moved-out derenzo_spheres(table) = DerenzoPhantomSpheres",
-      derenzo_spheres(table, 12.0, 1.5, 2.0),
-      o_ph.DerenzoPhantomSpheres(2.0, 12.0, 1.5))
 S = np.array([[1.0, -2.0, 0.5, 3.0, 1.0], [-3.0, 2.0, -1.0, 2.0, 2.0]])
 ph_o = o_ph.Phantom(S)
 ph_n = phantoms.Phantom(S)

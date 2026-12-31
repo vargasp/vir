@@ -1,5 +1,5 @@
 """
-Compare moved_out/helical/plot_imp_resolution.py (now a call of
+Compare plot_imp_resolution.py (in the helical project, a call of
 vlab.resolution.compare_resolution) with the version it replaces, on
 synthetic volumes: fitted rows, pair differences and every data point and
 curve of the four graphs. The new JSON keeps the noise correlation

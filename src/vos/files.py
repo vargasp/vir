@@ -43,13 +43,53 @@ def _to_json(x):
     raise TypeError(f"{type(x).__name__} is not JSON serialisable")
 
 
+def as_json(obj):
+    """
+    Return obj as it reads back from a JSON file.
+
+    Parameters
+    ----------
+    obj : dict, list, ...
+        JSON content; numpy arrays and scalars and pathlib paths allowed.
+
+    Returns
+    -------
+    dict, list, ...
+        Plain Python: arrays as lists, paths as text, tuples as lists.
+    """
+    return json.loads(json.dumps(obj, default=_to_json))
+
+
+def _is_flat(x):
+    """Whether a list fits on one line: scalars, or lists of scalars."""
+    plain = (int, float, str, bool, type(None))
+    return all(isinstance(v, plain)
+               or (isinstance(v, list) and all(isinstance(w, plain)
+                                               for w in v)) for v in x)
+
+
+def _layout(obj, indent, level=0):
+    """Return JSON text with dicts indented and arrays of numbers (or of
+    short arrays, [[1, 1], [0, 2]]) kept on one line."""
+    pad, pad_in = " "*(indent*level), " "*(indent*(level + 1))
+    if isinstance(obj, dict) and obj:
+        items = [f"{pad_in}{json.dumps(k)}: {_layout(v, indent, level + 1)}"
+                 for k, v in obj.items()]
+        return "{\n" + ",\n".join(items) + "\n" + pad + "}"
+    if isinstance(obj, list) and not _is_flat(obj):
+        items = [pad_in + _layout(v, indent, level + 1) for v in obj]
+        return "[\n" + ",\n".join(items) + "\n" + pad + "]"
+    return json.dumps(obj)
+
+
 def write_json(obj, path, indent=2):
     """
     Write an object to a JSON file, atomically.
 
     numpy arrays become lists, numpy scalars Python numbers, paths strings
     and sets sorted lists; NaN and infinity are written as NaN, Infinity
-    (as Python's json module does). The folder is created if needed.
+    (as Python's json module does). Arrays of numbers stay on one line. The
+    folder is created if needed.
 
     Parameters
     ----------
@@ -65,7 +105,9 @@ def write_json(obj, path, indent=2):
     path : Path
         The file written.
     """
-    text = json.dumps(obj, indent=indent, default=_to_json)
+    text = json.dumps(obj, default=_to_json)
+    if indent is not None:
+        text = _layout(json.loads(text), indent)
     path = ensure_parent(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.",
                                suffix=".tmp")

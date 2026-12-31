@@ -7,7 +7,7 @@ projects. The repository holds five packages:
 |---|---|---|
 | `vir` | geometry, CT projectors (`vir.proj`), reconstruction (`vir.recon`), sinogram calibration and helical rebinning (`vir.sino`), image analysis (`vir.image`), phantoms | numpy, scipy; numba (optional) |
 | `vt` | plotting (including resolution graphs, `vt.resolution`); image files in vt's x-across, y-up convention | numpy, matplotlib, vos |
-| `vos` | every file and path: data files (JSON, STL), image files as stored (TIFF, PNG, GIF), OS-agnostic paths (macOS, Windows, Linux, Box folders) and the rules for finding, checking and creating files and folders | numpy, Pillow |
+| `vos` | every file and path: data files (JSON, STL), script parameters from the command line and JSON files, image files as stored (TIFF, PNG, GIF), OS-agnostic paths (macOS, Windows, Linux, Box folders) and the rules for finding, checking and creating files and folders | numpy, Pillow |
 | `vlab` | analyses that combine the others into results in one call, e.g. `vlab.resolution.compare_resolution` | vir, vt, vos |
 | `xcompy` | NIST XCOM attenuation, x-ray spectra, beam hardening, polychromatic line integrals | numpy, scipy |
 
@@ -46,7 +46,7 @@ vir/
 │   │   ├── deprecated/   archived projectors (never imported by vir)
 │   │   └── MIGRATION.md
 │   ├── vt/               plot.py, files.py, ticks.py, resolution.py
-│   ├── vos/              paths.py, files.py, images.py
+│   ├── vos/              paths.py, files.py, images.py, params.py
 │   ├── vlab/             resolution.py
 │   └── xcompy/           attenuation.py, spectrum.py, beamhard.py,
 │                         line_ints.py, data/
@@ -97,7 +97,7 @@ From the repository root, with the environment active:
 pip install -e .
 ```
 
-This installs all four packages. Editable install means source changes are
+This installs all five packages. Editable install means source changes are
 picked up without reinstalling. With pip alone (no conda),
 `pip install -e ".[numba,dev]"` also installs numba, pytest and IPython.
 

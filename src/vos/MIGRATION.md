@@ -56,3 +56,36 @@ The rules for finding, checking and creating files and folders are in the
 | `with_suffix(path, suffix)` | add a suffix when there is none |
 | `find_files(folder, pattern, recursive, hidden)`, `find_dirs(...)` | files or folders only, natural order (img2 before img10), hidden names left out |
 | `natural_key(name)` | the sort key they use |
+
+## New: parameter files (`vos.params`)
+
+JSON files with one section per step or study, merged left to right, and a
+record of every value used next to the results. The format and the first five
+functions come from tomo-tools (`libraries/config.py`).
+
+| Function | tomo-tools name | Does |
+| --- | --- | --- |
+| `load_params(*files, sets=())` | `config.load` | merge files, then `section.name=value` texts |
+| `section_params(cfg, name, defaults, strict=True)` | `config.section` | one section over its defaults; unknown names are errors |
+| `merge_params(base, new)` | `config.deep_merge` | nested merge |
+| `parse_set(item)` | `config.parse_set` | one `section.name=value` text |
+| `strip_comments(params)` | `config._strip` | drop names starting with `_` |
+| `provenance(packages)` | `config.provenance` | time, host, versions; now also the script, command line and platform |
+| `parse_params(parser, section)` | | options of an argparse script from the command line and `--config FILE ...`; option groups with a title are sections of their own |
+| `write_params(params, out_dir, ...)` | `Project.record` | write `config_used.json`, which is itself a valid file |
+
+`write_json` now keeps arrays of numbers on one line, as tomo-tools did; the
+content is the same.
+
+Differences from tomo-tools' `config.py`:
+
+- `section_params` raises `vos.UnknownParamError` for unknown names. It is a
+  `ValueError`, as the package raises for bad input, and a `KeyError`, so
+  `except KeyError` and `pytest.raises(KeyError)` in tomo-tools still work.
+  Its message has no extra quotes.
+- `parse_params` names a section the script does not read with
+  `warnings.warn` (a `UserWarning`), not a printed note.
+- `parse_params` adds `--config` to the parser, so call it once per parser.
+- New `as_json(obj)`: obj as it reads back from a JSON file (arrays as
+  lists, paths as text, tuples as lists), the conversion `write_params`
+  uses to compare records.

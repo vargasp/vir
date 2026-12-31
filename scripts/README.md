@@ -34,6 +34,7 @@ All of them take about a minute without numba.
 | `xcompy_spectrum.py` | `xcompy.Spectrum`: a shipped spectrum, filtered with aluminium |
 | `vt_plotting.py` | `vt`: the x-across, y-up image convention against matplotlib's `imshow`; plots and image files (PNG, GIF, TIFF) read back |
 | `vos_paths.py` | `vos.native_path`: paths from macOS, Windows, Linux and Box translated for this machine (prints; no figure) |
+| `vos_params.py` | `vos.params`: options from the command line and `--config` JSON files (which wins over which), a typo stopped with a hint, `config_used.json` repeating the run, a pipeline section over its defaults (prints; no figure) |
 | `vos_files.py` | `vos`: the path rules (natural-order search, helpful missing-path errors), a JSON round trip with numpy values, an STL mesh written, read back and voxelised by `vir.phantoms.voxelize_mesh` |
 | `vlab_resolution.py` | `vlab.resolution.compare_resolution`: the resolution comparison of `vt_resolution.py` in one call, graphs and JSON included |
 | `vt_resolution.py` | the resolution workflow on three noisy volumes of one particle: `vir.image.resolution` fits and pairs, `vt.resolution` graphs, `vos.write_json`; checks the added blur is found and a shift adds none |

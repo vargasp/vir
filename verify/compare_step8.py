@@ -72,7 +72,7 @@ DEST = {
     "processing/geom.py": "deleted",
     "processing/image_analysis.py": S + "image/resolution.py",
     "processing/plot_helical_sampling.py":
-        "moved_out/helical/plot_helical_sampling.py",
+        "project: derenzo scripts/helical_sampling_figure.py",
     "processing/proj2.py": D + "proj2.py",
     "processing/reconstruction.py": S + "recon/fbp.py",
     "processing/rot_img.py": "moved_out/archive/rot_img.py",
@@ -102,11 +102,16 @@ orig_files = sorted(p.relative_to(ORIG).as_posix() for p in ORIG.rglob("*")
                     if p.is_file() and "__pycache__" not in p.parts)
 missing = [f for f in orig_files if f not in DEST]
 check("every original file has a destination", not missing, str(missing))
+# "project: NAME PATH" marks a file that left the repository for a project
 bad = [f"{f} -> {d}" for f, d in DEST.items()
-       if d != "deleted" and not (ROOT/d).is_file()]
+       if d != "deleted" and not d.startswith("project:")
+       and not (ROOT/d).is_file()]
 check("every destination exists", not bad, str(bad))
 gone = [f for f, d in DEST.items() if d == "deleted"]
 print("     deleted:", ", ".join(gone))
+left = [f"{f} -> {d[9:]}" for f, d in DEST.items()
+        if d.startswith("project:")]
+print("     in projects:", ", ".join(left))
 
 # vir must not import the archive
 for m in vir._MODULES:

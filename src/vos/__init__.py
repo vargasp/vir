@@ -10,7 +10,12 @@ Modules
 paths    native_path, box_root; require_file, require_dir, ensure_dir,
          ensure_parent, with_suffix, find_files, find_dirs, natural_key
          (the path rules are in its docstring)
-files    read_json, write_json, read_stl, write_stl
+files    read_json, write_json, as_json, read_stl, write_stl
+params   load_params, section_params, merge_params, parse_set,
+         strip_comments (JSON parameter files with sections);
+         parse_params (command-line options, also from such files);
+         write_params, provenance (the record next to the results);
+         UnknownParamError
 images   read_tiff, read_tiff_rows, write_tiff, write_png, write_gif
          (arrays as stored; vt.write_png and vt.write_gif add vt's x
          across, y up orientation)
@@ -19,9 +24,12 @@ Renamed functions and behaviour changes are listed in MIGRATION.md next to
 this file.
 """
 
-from vos.files import read_json, read_stl, write_json, write_stl
+from vos.files import as_json, read_json, read_stl, write_json, write_stl
 from vos.images import (read_tiff, read_tiff_rows, write_gif, write_png,
                         write_tiff)
+from vos.params import (UnknownParamError, load_params, merge_params,
+                        parse_params, parse_set, provenance, section_params,
+                        strip_comments, write_params)
 from vos.paths import (box_root, ensure_dir, ensure_parent, find_dirs,
                        find_files, native_path, natural_key, require_dir,
                        require_file, with_suffix)
@@ -29,5 +37,8 @@ from vos.paths import (box_root, ensure_dir, ensure_parent, find_dirs,
 __all__ = ["box_root", "native_path", "require_file", "require_dir",
            "ensure_dir", "ensure_parent", "with_suffix", "find_files",
            "find_dirs", "natural_key", "read_json", "write_json",
-           "read_stl", "write_stl", "read_tiff", "read_tiff_rows",
-           "write_tiff", "write_png", "write_gif"]
+           "as_json", "read_stl", "write_stl", "load_params", "section_params",
+           "merge_params", "parse_set", "strip_comments", "parse_params",
+           "write_params", "provenance", "UnknownParamError",
+           "read_tiff", "read_tiff_rows", "write_tiff", "write_png",
+           "write_gif"]

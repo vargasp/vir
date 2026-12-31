@@ -139,9 +139,10 @@ transpose before another can use its output.
 - **Imports:** at the top, grouped standard library, third party, then the
   package itself, with absolute imports (`from vir.proj import pf`).
   `import numpy as np`. No `import *`, no `importlib.reload`.
-- **Dependencies:** numpy and scipy everywhere; matplotlib and Pillow only
-  in vt; numba optional, in vir's projectors and reconstruction. No
-  scikit-image. The four packages never import each other.
+- **Dependencies:** numpy and scipy everywhere; matplotlib only in vt,
+  Pillow only in vos; numba optional, in vir's projectors and
+  reconstruction. No scikit-image. The packages import each other only as
+  the next rule allows.
 - **No files in vir:** vir functions take arrays and numbers and return
   them; they never read or write the disk. Every file is read and written
   by vos (vt's image functions add the display orientation and call vos).
@@ -155,6 +156,14 @@ transpose before another can use its output.
   ensure_parent, add suffixes with with_suffix, search with find_files /
   find_dirs (natural order, no hidden names), and turn paths written
   elsewhere into this machine's with native_path.
+- **Script parameters live in JSON files read by vos.params:** a script
+  with command-line options uses `vos.parse_params(parser, section)`, so
+  every option can also come from `--config FILE ...`; a pipeline whose
+  steps take sections uses `vos.load_params` and
+  `vos.section_params(cfg, step, DEFAULTS)`. Unknown names are errors,
+  never silent defaults. Every run writes `vos.write_params(params,
+  out_dir)`, whose `config_used.json` repeats the run. Projects keep their
+  own files (in `configs/`); vos keeps only the code.
 - **vlab holds no calculations:** each step is a tested function of vir,
   vt or vos; vlab only ties them together into results and files.
 - **Package data (xcompy only):** found with

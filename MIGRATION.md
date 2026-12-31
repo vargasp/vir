@@ -11,7 +11,8 @@ has its own notes, with old and new names and, most important, the
   the changes most likely to affect your results
 - [`src/vt/MIGRATION.md`](src/vt/MIGRATION.md): plotting and image files
 - [`src/vos/MIGRATION.md`](src/vos/MIGRATION.md): files and paths (now
-  every file: JSON, STL, images as stored) and the path rules
+  every file: JSON, STL, images as stored), the path rules, and script
+  parameters in JSON files (`vos.params`, from tomo-tools' `config.py`)
 - `src/vlab/`: new; analyses that combine vir, vt and vos (no old code
   maps to it except the helical project's resolution script)
 - [`src/xcompy/MIGRATION.md`](src/xcompy/MIGRATION.md): attenuation,
@@ -83,7 +84,7 @@ The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
 | `iter/sirt_dd.py` | `vir.recon.sirt` |
 | `iter/sirt_numba.py` | `vir.recon.sirt` |
 | `mpct.py` | `vir/deprecated/mpct.py` (archived) |
-| `phantoms.py` | `vir.phantoms`; Derenzo phantom to `moved_out/derenzo/` |
+| `phantoms.py` | `vir.phantoms`; Derenzo phantom to the derenzo project (`derenzo.phantom`) |
 | `processing/Example_Scripts/spectrums_examples.py` | `scripts/examples/xcompy_spectrum.py` |
 | `processing/P1_p8.pdf` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
 | `processing/P2_p8.pdf` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
@@ -94,7 +95,7 @@ The old vt, vos and xcompy were single files (`vt.py`, `vos.py`,
 | `processing/filt2.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
 | `processing/geom.py` | deleted ([why](src/vir/MIGRATION.md#archived-moved-out-and-deleted-files)) |
 | `processing/image_analysis.py` | `vir.image.resolution`, `vir.image.masks`, `vir.image.polar`, `vir.polyfit2d` |
-| `processing/plot_helical_sampling.py` | `moved_out/helical/plot_helical_sampling.py`, ported to the new vir |
+| `processing/plot_helical_sampling.py` | the derenzo project, `scripts/helical_sampling_figure.py`, ported to the new vir |
 | `processing/proj2.py` | `vir/deprecated/proj2.py` (archived); fan-beam backprojectors to `vir.recon.fbp` |
 | `processing/reconstruction.py` | `vir.recon.fbp` |
 | `processing/rot_img.py` | `moved_out/archive/rot_img.py` |
@@ -124,9 +125,11 @@ Files outside the packages:
 - `scripts/`: only the examples and their runner; scripts that produce
   results live in project folders.
 - `moved_out/`: code that left the library, one folder per project
-  (`pyramid/`, `derenzo/`, `helical/`, `comp_vision/`), plus `archive/`
-  with old scratch scripts that need removed modules. Move each into its
-  project, or delete it.
+  (`pyramid/`, `comp_vision/`), plus `archive/` with old scratch scripts
+  that need removed modules. Move each into its project, or delete it.
+  `derenzo/` and `helical/` have gone to their projects: the Derenzo
+  phantom and the helical sampling figure to the derenzo project,
+  `plot_imp_resolution.py` to the helical project.
 - `docs/`: reference papers.
 - `verify/`: the scripts that compared the new code with the old code
   during the reset. They need the old sources and can be deleted once you

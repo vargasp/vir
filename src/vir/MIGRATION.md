@@ -788,8 +788,8 @@ docstring starts with a "Use with:" line. Nothing was renamed.
   They read widths off half-maximum crossings or fit with no background,
   so noise and a non-zero baseline bias them.
 - **Real (noisy) data:** new, from the helical project's
-  `compare_resolution.py` (now `moved_out/helical/plot_imp_resolution.py`,
-  a short script on these, vt.resolution and vos):
+  `compare_resolution.py` (now `plot_imp_resolution.py` in the helical
+  project, a short script on these, vt.resolution and vos):
 
 | Script function | New | Notes |
 |---|---|---|
@@ -860,7 +860,7 @@ to the project that uses it.
 |---|---|
 | `Phantom(spheres)`: `S`, `nS`, `updateSpheres`, `formatSpheres`, `sphereExtent`, `minDetectorElems(dDets, pow2)` | `Phantom(spheres)`: `spheres`, `n_s`, `update`, `format_spheres` (module function), `extent`, `min_detector(d_det, pow2)`, new `voxelize` |
 | `DiscretePhantom(nPixels, dPixel)`, `updatePhantomDiscrete(spheres)` | `voxelize_spheres(spheres, shape, d_pix)` (partial volume), or `vir.image.masks.sphere_mask` per sphere for 0/1 masks |
-| `DerenzoPhantomSpheres(value, z, scale)` | moved out: `moved_out/derenzo/derenzo.py`, `derenzo_spheres(table, z_span, scale, rho)` with `table = np.loadtxt("derenzo3d.csv", delimiter=",")` |
+| `DerenzoPhantomSpheres(value, z, scale)` | the derenzo project: `derenzo.phantom.derenzo_spheres(d_min, z_span, rho, table)`, which reads its own `derenzo3d.csv` |
 | `discrete_sphere(nPixels, center, radius)` | `vir.image.masks.sphere_mask(shape, radius, c)` with `c = np.array(shape)/2 - 0.5 + center` |
 | `discrete_circle(nPixels, center, radius)` | `vir.image.masks.circle_mask(shape, radius, c)`, same `c` |
 | `discrete_circle(..., upsample=k)` | `voxelize_circle((x0, y0, r), shape)` (exact area fractions) |
@@ -1006,7 +1006,7 @@ or prints when one is missing (import the one you want explicitly).
 | Old | New |
 |---|---|
 | `processing/SIRT/sirt.py`, `sirt_test_lets.py` | `moved_out/pyramid/` (depend on `pyrm_funcs`) |
-| `processing/plot_helical_sampling.py` | `moved_out/helical/plot_helical_sampling.py`, ported to the new vir (`vir.acq.Scan`, `vir.censpace`, `vt.multiple_formatter`); writes `P1_p8.pdf`, `P2_p8.pdf`, `P3_p8.pdf` to the folder you give it |
+| `processing/plot_helical_sampling.py` | the derenzo project, `scripts/helical_sampling_figure.py`, ported to the new vir (`vir.acq.Scan`, `vir.censpace`, `vt.multiple_formatter`); writes `P1_p8.pdf`, `P2_p8.pdf`, `P3_p8.pdf` to the folder you give it |
 | `dering/0031-9155_54_12_018.pdf` | `docs/` (the reference for `vir.image.dering`) |
 
 **Deleted:**
